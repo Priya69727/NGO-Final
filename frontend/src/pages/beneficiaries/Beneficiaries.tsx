@@ -1106,7 +1106,7 @@ export default function BeneficiariesPage() {
             />
             <input
               className={`${inputClass} pl-10`}
-              placeholder="Search by name, reference, phone, project or location..."
+              placeholder="    Search by name, reference, phone, project or location..."
               value={search}
               onChange={(event) => setSearch(event.target.value)}
             />

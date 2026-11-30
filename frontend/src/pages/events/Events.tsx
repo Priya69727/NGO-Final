@@ -71,6 +71,12 @@ export default function EventsPage() {
   const [editing, setEditing] = useState<EventRecord | null>(null)
   const [saving, setSaving] = useState(false)
   const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [eventModalMode, setEventModalMode] = useState<"view" | "manage">("view")
+  const [eventDocuments, setEventDocuments] = useState<Array<{ id: string; title: string; documentType: string; fileName: string; createdAt: string }>>([])
+  const [documentFile, setDocumentFile] = useState<File | null>(null)
+  const [documentTitle, setDocumentTitle] = useState("")
+  const [documentType, setDocumentType] = useState("Event Report")
+  const [documentUploading, setDocumentUploading] = useState(false)
   const [registrations, setRegistrations] = useState<Registration[]>([])
   const [personType, setPersonType] = useState<Registration["personType"]>("user")
   const [personQuery, setPersonQuery] = useState("")
@@ -116,6 +122,71 @@ export default function EventsPage() {
   }, [])
 
   useEffect(() => { setPhotoFile(null); setPhotoCaption(""); if (selectedId && canPhoto) void loadPhotos(selectedId); else setPhotos([]) }, [selectedId, loadPhotos, canPhoto])
+
+  const loadEventDocuments = useCallback(async (id: string) => {
+    try {
+      const response = await fetch(`/api/events/${id}/documents`, { credentials: "include" })
+      const payload = await response.json().catch(() => ({}))
+      if (!response.ok) throw new Error(payload.detail || "Unable to load event documents.")
+      setEventDocuments(payload.items ?? [])
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Unable to load event documents.")
+    }
+  }, [])
+
+  useEffect(() => {
+    setDocumentFile(null)
+    setDocumentTitle("")
+    if (selectedId) void loadEventDocuments(selectedId)
+    else setEventDocuments([])
+  }, [selectedId, loadEventDocuments])
+
+  const submitEventDocument = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!selectedId || !documentFile || !documentTitle.trim()) return
+    if (documentFile.size > 10 * 1024 * 1024) {
+      setError("Event documents must be 10 MB or smaller.")
+      return
+    }
+    const form = new FormData()
+    form.append("document", documentFile)
+    form.append("title", documentTitle.trim())
+    form.append("document_type", documentType)
+    setDocumentUploading(true)
+    setError("")
+    try {
+      const response = await fetch(`/api/events/${selectedId}/documents`, {
+        method: "POST", credentials: "include", body: form,
+      })
+      const payload = await response.json().catch(() => ({}))
+      if (!response.ok) throw new Error(payload.detail || payload.message || "Unable to upload document.")
+      setDocumentFile(null)
+      setDocumentTitle("")
+      await loadEventDocuments(selectedId)
+      setNotice("Event document uploaded.")
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Unable to upload document.")
+    } finally {
+      setDocumentUploading(false)
+    }
+  }
+
+  const deleteEventDocument = async (id: string) => {
+    if (!window.confirm("Delete this event document?")) return
+    try {
+      const response = await fetch(`/api/event-documents/${id}`, {
+        method: "DELETE", credentials: "include",
+      })
+      if (!response.ok) {
+        const payload = await response.json().catch(() => ({}))
+        throw new Error(payload.detail || "Unable to delete document.")
+      }
+      if (selectedId) await loadEventDocuments(selectedId)
+      setNotice("Event document deleted.")
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Unable to delete document.")
+    }
+  }
 
   const submitPhoto = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -246,9 +317,13 @@ export default function EventsPage() {
       )}
 
       {selected && (
-        <div className="card">
-          <div className="card-header">
-            <span className="card-title">{selected.title}</span>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-3 sm:p-6" onMouseDown={(e) => { if (e.target === e.currentTarget) setSelectedId(null) }}>
+          <section role="dialog" aria-modal="true" aria-labelledby="selected-event-title" className="w-full max-w-5xl max-h-[92vh] overflow-y-auto rounded-2xl bg-white shadow-2xl">
+          <div className="card-header sticky top-0 z-10 bg-white border-b border-slate-200">
+            <div>
+              <span id="selected-event-title" className="card-title">{selected.title}</span>
+              <p className="text-xs text-slate-500 mt-1">{eventModalMode === "manage" ? "Manage Event" : "Event Details"}</p>
+            </div>
             <button type="button" onClick={() => setSelectedId(null)} className="btn-close-danger" aria-label="Close event details">✕</button>
           </div>
           <div className="card-body flex flex-col gap-4 text-sm">
@@ -262,10 +337,10 @@ export default function EventsPage() {
               {canWrite && <p><strong>Budget:</strong> {inr(selected.budget)}</p>}
               {selected.description && <p className="sm:col-span-2"><strong>About:</strong> {selected.description}</p>}
             </div>
-            {canWrite && (
+            {canWrite && eventModalMode === "manage" && (
               <div className="flex gap-2 flex-wrap">
                 {selected.status === "Scheduled" && <>
-                  <button type="button" className="btn-secondary" onClick={() => openForm(selected)}>Edit</button>
+                  <button type="button" className="btn-secondary" onClick={() => { setSelectedId(null); openForm(selected) }}>Edit</button>
                   <button type="button" className="btn-secondary" onClick={() => void act(() => updateEvent(selected.id, { status: "Completed" }), "Event marked as completed.")}>Mark as completed</button>
                   <button type="button" className="btn-secondary" onClick={() => void act(() => updateEvent(selected.id, { status: "Cancelled" }), "Event cancelled.")}>Cancel event</button>
                 </>}
@@ -278,7 +353,7 @@ export default function EventsPage() {
               </div>
             )}
 
-            {canWrite && (
+            {canWrite && eventModalMode === "manage" && (
             <div>
               <h3 className="font-bold text-slate-700 mb-2">Registrations ({registrations.filter((r) => r.attendanceStatus !== "Cancelled").length})</h3>
               {canWrite && selected.status === "Scheduled" && (
@@ -319,6 +394,32 @@ export default function EventsPage() {
               )}
             </div>
             )}
+
+            <section className="border-t border-slate-200 pt-4">
+              <h3 className="font-bold text-slate-700 mb-3">Event Reports & Documents ({eventDocuments.length})</h3>
+              {canWrite && eventModalMode === "manage" && (
+                <form onSubmit={(e) => void submitEventDocument(e)} className="rounded-xl bg-slate-50 border border-slate-200 p-3 mb-3 grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div><label className="form-label" htmlFor="event-document-title">Document title</label>
+                    <input id="event-document-title" className="form-input w-full" value={documentTitle} onChange={(e) => setDocumentTitle(e.target.value)} maxLength={150} required /></div>
+                  <div><label className="form-label" htmlFor="event-document-type">Document type</label>
+                    <select id="event-document-type" className="form-input w-full" value={documentType} onChange={(e) => setDocumentType(e.target.value)}>
+                      <option>Event Report</option><option>Attendance Report</option><option>Financial Report</option><option>Permission Letter</option><option>Other</option>
+                    </select></div>
+                  <div><label className="form-label" htmlFor="event-document-file">File (PDF, DOC or DOCX, max 10 MB)</label>
+                    <input id="event-document-file" type="file" accept=".pdf,.doc,.docx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document" className="form-input w-full" onChange={(e) => setDocumentFile(e.target.files?.[0] ?? null)} required /></div>
+                  <div className="flex items-end"><button type="submit" className="btn-primary" disabled={documentUploading || !documentFile}>{documentUploading ? "Uploading…" : "Upload Document"}</button></div>
+                </form>
+              )}
+              {eventDocuments.length === 0 ? <p className="text-slate-500">No event documents uploaded yet.</p> : (
+                <div className="space-y-2">{eventDocuments.map((doc) => (
+                  <div key={doc.id} className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 p-3">
+                    <div className="min-w-0"><p className="font-semibold text-slate-800">{doc.title}</p><p className="text-xs text-slate-500">{doc.documentType} · {doc.fileName}</p></div>
+                    <div className="flex items-center gap-3 shrink-0"><a className="text-teal-700 font-semibold text-xs" href={`/api/event-documents/${doc.id}/file`} target="_blank" rel="noreferrer">View / Download</a>
+                      {canWrite && eventModalMode === "manage" && <button type="button" className="text-red-600 text-xs" onClick={() => void deleteEventDocument(doc.id)}>Delete</button>}</div>
+                  </div>
+                ))}</div>
+              )}
+            </section>
 
             {canPhoto && (
               <div>
@@ -397,13 +498,14 @@ export default function EventsPage() {
               </div>
             )}
           </div>
+          </section>
         </div>
       )}
 
       <div className="flex gap-3 flex-wrap">
         <div className="relative flex-1 min-w-48">
           <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-          <input className="form-input pl-9" placeholder="Search events..." aria-label="Search events" value={search} onChange={(e) => setSearch(e.target.value)} />
+          <input className="form-input pl-9" placeholder="     Search events..." aria-label="Search events" value={search} onChange={(e) => setSearch(e.target.value)} />
         </div>
         <select className="form-input w-40" aria-label="Filter by status" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
           <option value="">All statuses</option><option>Scheduled</option><option>Completed</option><option>Cancelled</option>
@@ -441,8 +543,8 @@ export default function EventsPage() {
                   {canWrite && <span className="text-xs font-semibold text-slate-600">Budget: {inr(e.budget)}</span>}
                 </div>
                 <div className="flex gap-2">
-                  <button className="btn-secondary flex-1 text-xs py-1.5" onClick={() => setSelectedId(e.id)}>{canWrite ? "View Details" : isHeld(e) && e.status !== "Cancelled" ? "Details & Photos" : "View Details"}</button>
-                  {canWrite && <button className="btn-primary flex-1 text-xs py-1.5" onClick={() => setSelectedId(e.id)}>Manage</button>}
+                  <button className="btn-secondary flex-1 text-xs py-1.5" onClick={() => { setEventModalMode("view"); setSelectedId(e.id) }}>{canWrite ? "View Details" : isHeld(e) && e.status !== "Cancelled" ? "Details & Photos" : "View Details"}</button>
+                  {canWrite && <button className="btn-primary flex-1 text-xs py-1.5" onClick={() => { setEventModalMode("manage"); setSelectedId(e.id) }}>Manage</button>}
                 </div>
               </div>
             </div>
@@ -455,7 +557,7 @@ export default function EventsPage() {
               <thead><tr><th>Event</th><th>Type</th><th>Date & Time</th><th>Location</th>{canWrite && <th>Capacity</th>}<th>Status</th>{canWrite && <th>Budget</th>}</tr></thead>
               <tbody>
                 {records.map((e) => (
-                  <tr key={e.id} className="cursor-pointer" onClick={() => setSelectedId(e.id)}>
+                  <tr key={e.id} className="cursor-pointer" onClick={() => { setEventModalMode("view"); setSelectedId(e.id) }}>
                     <td className="font-semibold text-slate-800">{e.title}</td>
                     <td><span className={typeStyle[e.eventType]}>{e.eventType}</span></td>
                     <td className="text-xs">{fmtDate(e.startsAt)} · {fmtTime(e.startsAt)}</td>
