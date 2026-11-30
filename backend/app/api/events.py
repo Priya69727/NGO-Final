@@ -428,3 +428,126 @@ def delete_photo(photo_id: str, request: Request, user: CurrentUser, db: DbSessi
     record_audit(db, user, "delete", "event_photos", pid, {})
     db.commit()
     return Response(status_code=204)
+
+
+# ───────────────────────────── Event reports & documents ─────────────────────────────
+# Requires the event_documents table migration described with the updated frontend files.
+
+MAX_EVENT_DOCUMENT_BYTES = 10 * 1024 * 1024
+EVENT_DOCUMENT_MIME_TYPES = {
+    "application/pdf",
+    "application/msword",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+}
+EVENT_DOCUMENT_CATEGORIES = {
+    "Event Report", "Attendance Report", "Financial Report", "Permission Letter", "Other"
+}
+
+
+def _event_document_type(data: bytes, filename: str) -> str | None:
+    """Check file signatures rather than trusting the browser MIME type alone."""
+    name = (filename or "").lower()
+    if data.startswith(b"%PDF-") and name.endswith(".pdf"):
+        return "application/pdf"
+    # Legacy Microsoft Word binary format (OLE compound document).
+    if data.startswith(bytes.fromhex("D0CF11E0A1B11AE1")) and name.endswith(".doc"):
+        return "application/msword"
+    # DOCX is a ZIP container. The extension is checked here; full archive
+    # validation/antivirus scanning should be added before production deployment.
+    if data.startswith(b"PK\x03\x04") and name.endswith(".docx"):
+        return "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    return None
+
+
+@router.get("/events/{event_id}/documents")
+def list_event_documents(event_id: str, request: Request, user: CurrentUser, db: DbSession):
+    require_role(user, VIEW_ROLES)
+    event = _get(db, event_id)
+    rows = fetch_all(
+        db,
+        """SELECT d.id, d.event_id, d.title, d.document_type, d.file_name,
+                  d.size_bytes, d.created_at, u.full_name AS uploaded_by_name
+           FROM event_documents d
+           LEFT JOIN users u ON u.id = d.uploaded_by
+           WHERE d.event_id = CAST(:id AS uuid)
+           ORDER BY d.created_at DESC""",
+        id=str(event["id"]),
+    )
+    return {"items": rows, "total": len(rows)}
+
+
+@router.post("/events/{event_id}/documents", status_code=201)
+def upload_event_document(
+    event_id: str, request: Request, user: CurrentUser, db: DbSession,
+    document: UploadFile = File(...), title: str = Form(...),
+    document_type: str = Form(default="Event Report"),
+):
+    require_role(user, WRITE_ROLES)
+    event = _get(db, event_id, lock=True)
+    title = (title or "").strip()[:150]
+    if not title:
+        raise ApiError(422, "Document title is required.")
+    if document_type not in EVENT_DOCUMENT_CATEGORIES:
+        raise ApiError(422, "Invalid event document category.")
+
+    filename = (document.filename or "").replace("\\", "/").split("/")[-1]
+    data = document.file.read(MAX_EVENT_DOCUMENT_BYTES + 1)
+    if not data:
+        raise ApiError(422, "The selected document is empty.")
+    if len(data) > MAX_EVENT_DOCUMENT_BYTES:
+        raise ApiError(413, "Event documents must be 10 MB or smaller.")
+    detected_type = _event_document_type(data, filename)
+    if detected_type is None or document.content_type not in EVENT_DOCUMENT_MIME_TYPES:
+        raise ApiError(422, "Only valid PDF, DOC or DOCX documents are allowed.")
+
+    safe_filename = "".join(ch if ch.isalnum() or ch in " ._-" else "_" for ch in filename)[:200]
+    row = fetch_one(
+        db,
+        """INSERT INTO event_documents
+           (event_id, title, document_type, file_name, content_type, size_bytes, data, uploaded_by)
+           VALUES (CAST(:event_id AS uuid), :title, :document_type, :file_name,
+                   :content_type, :size_bytes, :data, CAST(:uploaded_by AS uuid))
+           RETURNING id""",
+        event_id=str(event["id"]), title=title, document_type=document_type,
+        file_name=safe_filename, content_type=detected_type, size_bytes=len(data),
+        data=data, uploaded_by=str(user.id),
+    )
+    record_audit(db, user, "create", "event_documents", str(row["id"]), {"event": str(event["id"]), "documentType": document_type})
+    db.commit()
+    return {"id": str(row["id"]), "title": title, "documentType": document_type, "fileName": safe_filename}
+
+
+@router.get("/event-documents/{document_id}/file")
+def download_event_document(document_id: str, request: Request, user: CurrentUser, db: DbSession):
+    require_role(user, VIEW_ROLES)
+    did = parse_uuid(document_id, "Event document")
+    row = fetch_one(
+        db,
+        "SELECT file_name, content_type, data FROM event_documents WHERE id = CAST(:id AS uuid)",
+        id=did,
+    )
+    if row is None:
+        raise ApiError(404, "Event document not found.")
+    # Inline display for PDF; office files are downloaded as attachments.
+    disposition = "inline" if row["contentType"] == "application/pdf" else "attachment"
+    return Response(
+        bytes(row["data"]), media_type=row["contentType"],
+        headers={
+            "Content-Disposition": f'{disposition}; filename="{row["fileName"]}"',
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, no-store",
+        },
+    )
+
+
+@router.delete("/event-documents/{document_id}", status_code=204, response_class=Response)
+def delete_event_document(document_id: str, request: Request, user: CurrentUser, db: DbSession):
+    require_role(user, PHOTO_MANAGERS)
+    did = parse_uuid(document_id, "Event document")
+    row = fetch_one(db, "SELECT id, event_id, title FROM event_documents WHERE id = CAST(:id AS uuid)", id=did)
+    if row is None:
+        raise ApiError(404, "Event document not found.")
+    execute(db, "DELETE FROM event_documents WHERE id = CAST(:id AS uuid)", id=did)
+    record_audit(db, user, "delete", "event_documents", did, {"event": str(row["eventId"]), "title": row["title"]})
+    db.commit()
+    return Response(status_code=204)
