@@ -2,8 +2,8 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react"
 import { apiRequest } from "../../services/apiClient"
 
-type Tab = "messages" | "announcements" | "external" | "followups" | "community"
-type Composer = "message" | "announcement" | "external" | "followup" | null
+type Tab = "messages" | "announcements" | "followups" | "community"
+type Composer = "message" | "announcement" | "followup" | null
 
 type User = {
   id: string
@@ -46,22 +46,6 @@ type RelatedRecord = {
   email?: string | null
   phone?: string | null
   projectCode?: string
-}
-
-type ExternalMessage = {
-  id: string
-  subject: string
-  channel: string
-  body: string
-  status: string
-  createdAt: string
-  recipientName?: string | null
-  recipientEmail?: string | null
-  recipientPhone?: string | null
-  relatedType: RelatedType
-  relatedId: string
-  relatedName: string
-  createdByName: string
 }
 
 type Followup = {
@@ -117,7 +101,6 @@ type CommunityReport = {
 const tabs: { id: Tab; label: string }[] = [
   { id: "messages", label: "Internal Messages" },
   { id: "announcements", label: "Announcements" },
-  { id: "external", label: "External Messages" },
   { id: "followups", label: "Follow-ups" },
   { id: "community", label: "Volunteer Community" },
 ]
@@ -151,7 +134,6 @@ export default function CommunicationPage() {
   const [threadMessages, setThreadMessages] = useState<Message[]>([])
 
   const [announcements, setAnnouncements] = useState<Announcement[]>([])
-  const [externalMessages, setExternalMessages] = useState<ExternalMessage[]>([])
   const [followups, setFollowups] = useState<Followup[]>([])
 
   const [donors, setDonors] = useState<RelatedRecord[]>([])
@@ -159,8 +141,8 @@ export default function CommunicationPage() {
   const [projects, setProjects] = useState<RelatedRecord[]>([])
 
   const [search, setSearch] = useState("")
-  const [externalRelatedType, setExternalRelatedType] = useState<RelatedType>("Donor")
-  const [followupRelatedType, setFollowupRelatedType] = useState<RelatedType>("Project")
+  const [followupRelatedType, setFollowupRelatedType] =
+    useState<RelatedType>("Project")
 
   // Volunteer Community state
   const [posts, setPosts] = useState<CommunityPost[]>([])
@@ -171,12 +153,19 @@ export default function CommunicationPage() {
   const [commentText, setCommentText] = useState<Record<string, string>>({})
 
   const loadLookups = useCallback(async () => {
-    const [userData, donorData, beneficiaryData, projectData] = await Promise.all([
-      apiRequest<{ items: User[] }>("/communications/users"),
-      apiRequest<{ items: RelatedRecord[] }>("/donors?limit=200&sort=display_name&order=asc"),
-      apiRequest<{ items: RelatedRecord[] }>("/beneficiaries?limit=200&sort=full_name&order=asc"),
-      apiRequest<{ items: RelatedRecord[] }>("/projects?limit=200&sort=name&order=asc"),
-    ])
+    const [userData, donorData, beneficiaryData, projectData] =
+      await Promise.all([
+        apiRequest<{ items: User[] }>("/communications/users"),
+        apiRequest<{ items: RelatedRecord[] }>(
+          "/donors?limit=200&sort=display_name&order=asc"
+        ),
+        apiRequest<{ items: RelatedRecord[] }>(
+          "/beneficiaries?limit=200&sort=full_name&order=asc"
+        ),
+        apiRequest<{ items: RelatedRecord[] }>(
+          "/projects?limit=200&sort=name&order=asc"
+        ),
+      ])
 
     setUsers(userData.items)
     setDonors(donorData.items)
@@ -207,13 +196,6 @@ export default function CommunicationPage() {
         )
         setAnnouncements(data.items)
 
-      } else if (tab === "external") {
-        const [messageData] = await Promise.all([
-          apiRequest<{ items: ExternalMessage[] }>("/communications/external"),
-          loadLookups(),
-        ])
-        setExternalMessages(messageData.items)
-
       } else if (tab === "followups") {
         const [followupData] = await Promise.all([
           apiRequest<{ items: Followup[] }>("/communications/followups"),
@@ -226,14 +208,26 @@ export default function CommunicationPage() {
           await Promise.allSettled([
             apiRequest<{ items: CommunityPost[] }>("/community/posts"),
             apiRequest<{ items: CommunityPerson[] }>("/community/people"),
-            apiRequest<{ items: CommunityNotice[] }>("/community/notifications"),
-            apiRequest<{ items: CommunityReport[] }>("/community/admin/reports"),
+            apiRequest<{ items: CommunityNotice[] }>(
+              "/community/notifications"
+            ),
+            apiRequest<{ items: CommunityReport[] }>(
+              "/community/admin/reports"
+            ),
           ])
 
-        setPosts(postResult.status === "fulfilled" ? postResult.value.items : [])
-        setPeople(peopleResult.status === "fulfilled" ? peopleResult.value.items : [])
-        setNotices(noticeResult.status === "fulfilled" ? noticeResult.value.items : [])
-        setReports(reportResult.status === "fulfilled" ? reportResult.value.items : [])
+        setPosts(
+          postResult.status === "fulfilled" ? postResult.value.items : []
+        )
+        setPeople(
+          peopleResult.status === "fulfilled" ? peopleResult.value.items : []
+        )
+        setNotices(
+          noticeResult.status === "fulfilled" ? noticeResult.value.items : []
+        )
+        setReports(
+          reportResult.status === "fulfilled" ? reportResult.value.items : []
+        )
 
         if (
           [postResult, peopleResult, noticeResult, reportResult]
@@ -260,40 +254,18 @@ export default function CommunicationPage() {
   }, [load])
 
   const unreadCount = useMemo(
-    () => folder === "inbox"
-      ? messages.filter(message => !message.read).length
-      : 0,
+    () =>
+      folder === "inbox"
+        ? messages.filter(message => !message.read).length
+        : 0,
     [messages, folder]
   )
-
-  const relatedOptions = useMemo(() => {
-    if (externalRelatedType === "Donor") return donors
-    if (externalRelatedType === "Beneficiary") return beneficiaries
-    return projects
-  }, [externalRelatedType, donors, beneficiaries, projects])
 
   const followupOptions = useMemo(() => {
     if (followupRelatedType === "Donor") return donors
     if (followupRelatedType === "Beneficiary") return beneficiaries
     return projects
   }, [followupRelatedType, donors, beneficiaries, projects])
-
-  const filteredExternal = useMemo(() => {
-    const term = search.trim().toLowerCase()
-    if (!term) return externalMessages
-
-    return externalMessages.filter(item =>
-      [
-        item.subject,
-        item.body,
-        item.channel,
-        item.status,
-        item.relatedName,
-        item.recipientName,
-        item.recipientEmail,
-      ].some(value => value?.toLowerCase().includes(term))
-    )
-  }, [externalMessages, search])
 
   const filteredFollowups = useMemo(() => {
     const term = search.trim().toLowerCase()
@@ -315,10 +287,7 @@ export default function CommunicationPage() {
     setSuccess("")
     setComposer(next)
 
-    if (
-      (next === "external" || next === "followup")
-      && !lookupsLoaded
-    ) {
+    if (next === "followup" && !lookupsLoaded) {
       try {
         await loadLookups()
       } catch (e) {
@@ -364,26 +333,6 @@ export default function CommunicationPage() {
         })
 
         setSuccess("Announcement published and stored.")
-
-      } else if (composer === "external") {
-        await apiRequest("/communications/external", {
-          method: "POST",
-          body: JSON.stringify({
-            relatedType: form.get("relatedType"),
-            relatedId: form.get("relatedId"),
-            recipientName: form.get("recipientName") || null,
-            recipientEmail: form.get("recipientEmail") || null,
-            recipientPhone: form.get("recipientPhone") || null,
-            subject: form.get("subject"),
-            body: form.get("body"),
-            channel: form.get("channel"),
-            status: form.get("status"),
-          }),
-        })
-
-        setSuccess(
-          "External message saved in the communication history. It was not sent."
-        )
 
       } else if (composer === "followup") {
         await apiRequest("/communications/followups", {
@@ -454,9 +403,10 @@ export default function CommunicationPage() {
     const formElement = event.currentTarget
     const form = new FormData(formElement)
 
-    const recipientEmail = folder === "inbox"
-      ? selectedMessage.senderEmail
-      : selectedMessage.recipientEmail
+    const recipientEmail =
+      folder === "inbox"
+        ? selectedMessage.senderEmail
+        : selectedMessage.recipientEmail
 
     setError("")
     setSaving(true)
@@ -534,7 +484,9 @@ export default function CommunicationPage() {
       await load()
 
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Unable to publish post.")
+      setError(
+        e instanceof Error ? e.message : "Unable to publish post."
+      )
     }
   }
 
@@ -545,7 +497,9 @@ export default function CommunicationPage() {
       })
       await load()
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Unable to update like.")
+      setError(
+        e instanceof Error ? e.message : "Unable to update like."
+      )
     }
   }
 
@@ -568,7 +522,9 @@ export default function CommunicationPage() {
       await load()
 
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Unable to add comment.")
+      setError(
+        e instanceof Error ? e.message : "Unable to add comment."
+      )
     }
   }
 
@@ -595,7 +551,9 @@ export default function CommunicationPage() {
       await load()
 
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Unable to update connection.")
+      setError(
+        e instanceof Error ? e.message : "Unable to update connection."
+      )
     }
   }
 
@@ -615,7 +573,9 @@ export default function CommunicationPage() {
       await load()
 
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Unable to update notifications.")
+      setError(
+        e instanceof Error ? e.message : "Unable to update notifications."
+      )
     }
   }
 
@@ -638,7 +598,9 @@ export default function CommunicationPage() {
       await load()
 
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Unable to moderate report.")
+      setError(
+        e instanceof Error ? e.message : "Unable to moderate report."
+      )
     }
   }
 
@@ -661,32 +623,35 @@ export default function CommunicationPage() {
         <div>
           <h1 className="page-title">Communication</h1>
           <p className="page-subtitle">
-            Manage internal messages, announcements, external drafts,
-            follow-ups and volunteer community.
+            Manage internal messages, announcements, follow-ups and
+            volunteer community.
           </p>
         </div>
 
         <div className="flex flex-wrap gap-2">
           {tab === "messages" && (
-            <button className={primary} onClick={() => void openComposer("message")}>
+            <button
+              className={primary}
+              onClick={() => void openComposer("message")}
+            >
               + New Message
             </button>
           )}
 
           {tab === "announcements" && (
-            <button className={primary} onClick={() => void openComposer("announcement")}>
+            <button
+              className={primary}
+              onClick={() => void openComposer("announcement")}
+            >
               + New Announcement
             </button>
           )}
 
-          {tab === "external" && (
-            <button className={primary} onClick={() => void openComposer("external")}>
-              + Prepare External Message
-            </button>
-          )}
-
           {tab === "followups" && (
-            <button className={primary} onClick={() => void openComposer("followup")}>
+            <button
+              className={primary}
+              onClick={() => void openComposer("followup")}
+            >
               + Add Follow-up
             </button>
           )}
@@ -709,13 +674,19 @@ export default function CommunicationPage() {
       </div>
 
       {error && (
-        <div role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">
+        <div
+          role="alert"
+          className="rounded-lg bg-red-50 p-3 text-sm text-red-700"
+        >
           {error}
         </div>
       )}
 
       {success && (
-        <div role="status" className="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-700">
+        <div
+          role="status"
+          className="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-700"
+        >
           {success}
         </div>
       )}
@@ -732,9 +703,7 @@ export default function CommunicationPage() {
                 ? "Compose internal message"
                 : composer === "announcement"
                   ? "Publish announcement"
-                  : composer === "external"
-                    ? "Prepare external message"
-                    : "Create follow-up task"}
+                  : "Create follow-up task"}
             </h2>
 
             <button
@@ -808,108 +777,6 @@ export default function CommunicationPage() {
             </>
           )}
 
-          {composer === "external" && (
-            <>
-              <label className="text-sm">
-                Related record type
-                <select
-                  className={inputClass}
-                  name="relatedType"
-                  value={externalRelatedType}
-                  onChange={event =>
-                    setExternalRelatedType(event.target.value as RelatedType)
-                  }
-                >
-                  <option value="Donor">Donor</option>
-                  <option value="Beneficiary">Beneficiary</option>
-                  <option value="Project">Project</option>
-                </select>
-              </label>
-
-              <label className="text-sm">
-                Link to record
-                <select
-                  className={inputClass}
-                  name="relatedId"
-                  required
-                  defaultValue=""
-                >
-                  <option value="">
-                    Select {externalRelatedType.toLowerCase()}
-                  </option>
-                  {relatedOptions.map(record => (
-                    <option key={record.id} value={record.id}>
-                      {recordLabel(record, externalRelatedType)}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <label className="text-sm">
-                Recipient name
-                <input
-                  className={inputClass}
-                  name="recipientName"
-                  maxLength={160}
-                />
-              </label>
-
-              <label className="text-sm">
-                Recipient email
-                <input
-                  className={inputClass}
-                  name="recipientEmail"
-                  type="email"
-                />
-              </label>
-
-              <label className="text-sm">
-                Recipient phone
-                <input
-                  className={inputClass}
-                  name="recipientPhone"
-                  maxLength={40}
-                />
-              </label>
-
-              <label className="text-sm">
-                Channel
-                <select className={inputClass} name="channel">
-                  <option>Email</option>
-                  <option>WhatsApp</option>
-                  <option>SMS</option>
-                  <option>Phone</option>
-                  <option>In Person</option>
-                  <option>Other</option>
-                </select>
-              </label>
-
-              <label className="text-sm md:col-span-2">
-                Subject
-                <input
-                  className={inputClass}
-                  name="subject"
-                  maxLength={250}
-                  required
-                />
-              </label>
-
-              <label className="text-sm">
-                Record status
-                <select className={inputClass} name="status">
-                  <option value="Draft">Draft — prepared, not sent</option>
-                  <option value="Logged">
-                    Logged — communication already happened
-                  </option>
-                </select>
-              </label>
-
-              <p className="self-end text-xs text-amber-700">
-                Saving a draft does not send an email, SMS or WhatsApp message.
-              </p>
-            </>
-          )}
-
           {composer === "followup" && (
             <>
               <label className="text-sm">
@@ -940,7 +807,9 @@ export default function CommunicationPage() {
                   name="relatedType"
                   value={followupRelatedType}
                   onChange={event =>
-                    setFollowupRelatedType(event.target.value as RelatedType)
+                    setFollowupRelatedType(
+                      event.target.value as RelatedType
+                    )
                   }
                 >
                   <option value="Donor">Donor</option>
@@ -997,9 +866,7 @@ export default function CommunicationPage() {
             </>
           )}
 
-          {(composer === "message"
-            || composer === "announcement"
-            || composer === "external") && (
+          {(composer === "message" || composer === "announcement") && (
             <label className="text-sm md:col-span-2">
               {composer === "announcement" ? "Announcement" : "Message body"}
               <textarea
@@ -1019,9 +886,7 @@ export default function CommunicationPage() {
                   ? "Publish"
                   : composer === "message"
                     ? "Send Message"
-                    : composer === "external"
-                      ? "Save External Message"
-                      : "Create Follow-up"}
+                    : "Create Follow-up"}
             </button>
 
             <button
@@ -1199,17 +1064,20 @@ export default function CommunicationPage() {
                   </p>
                 </div>
 
-                <span className={`rounded-full px-3 py-1 text-xs ${
-                  item.priority === "High"
-                    ? "bg-amber-100 text-amber-800"
-                    : "bg-slate-100 text-slate-600"
-                }`}>
+                <span
+                  className={`rounded-full px-3 py-1 text-xs ${
+                    item.priority === "High"
+                      ? "bg-amber-100 text-amber-800"
+                      : "bg-slate-100 text-slate-600"
+                  }`}
+                >
                   {item.priority}
                 </span>
               </div>
 
               <p className="mt-3 text-xs text-slate-500">
-                Audience: {item.audience} · Published {formatDate(item.publishedAt)}
+                Audience: {item.audience} · Published{" "}
+                {formatDate(item.publishedAt)}
               </p>
             </article>
           ))}
@@ -1220,91 +1088,6 @@ export default function CommunicationPage() {
             </div>
           )}
         </div>
-      )}
-
-      {/* EXTERNAL MESSAGES */}
-      {tab === "external" && !loading && (
-        <section className="card overflow-hidden">
-          <div className="card-header flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h2 className="card-title">External Communication History</h2>
-              <p className="text-xs text-slate-500">
-                Prepared drafts and logged interactions linked to donors,
-                beneficiaries or projects.
-              </p>
-            </div>
-
-            <input
-              className={`${inputClass} max-w-xs`}
-              value={search}
-              onChange={event => setSearch(event.target.value)}
-              placeholder="Search messages…"
-            />
-          </div>
-
-          <div className="overflow-x-auto">
-            <table className="data-table w-full min-w-[900px]">
-              <thead>
-                <tr>
-                  <th>Date</th>
-                  <th>Subject / Message</th>
-                  <th>Recipient</th>
-                  <th>Related to</th>
-                  <th>Channel</th>
-                  <th>Status</th>
-                </tr>
-              </thead>
-
-              <tbody>
-                {filteredExternal.map(item => (
-                  <tr key={item.id}>
-                    <td className="whitespace-nowrap">
-                      {formatDate(item.createdAt)}
-                    </td>
-
-                    <td>
-                      <div className="font-semibold">{item.subject}</div>
-                      <div className="max-w-sm truncate text-xs text-slate-500">
-                        {item.body}
-                      </div>
-                    </td>
-
-                    <td>
-                      {item.recipientName || "—"}
-                      <div className="text-xs text-slate-500">
-                        {item.recipientEmail || item.recipientPhone || ""}
-                      </div>
-                    </td>
-
-                    <td>{item.relatedType}: {item.relatedName}</td>
-                    <td>{item.channel}</td>
-
-                    <td>
-                      <span className={`rounded-full px-2 py-1 text-xs ${
-                        item.status === "Draft"
-                          ? "bg-amber-100 text-amber-800"
-                          : "bg-slate-100 text-slate-700"
-                      }`}>
-                        {item.status}
-                      </span>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-
-          {!filteredExternal.length && (
-            <p className="p-6 text-center text-sm text-slate-500">
-              No external messages found. Prepare a draft or log a completed interaction.
-            </p>
-          )}
-
-          <p className="border-t p-3 text-xs text-amber-700">
-            External messages are stored only. Actual email, SMS and WhatsApp
-            delivery is not enabled.
-          </p>
-        </section>
       )}
 
       {/* FOLLOW-UPS */}
@@ -1350,11 +1133,19 @@ export default function CommunicationPage() {
                       </div>
                     </td>
 
-                    <td>{item.relatedType}: {item.relatedName}</td>
+                    <td>
+                      {item.relatedType}: {item.relatedName}
+                    </td>
                     <td>{item.assignedToName}</td>
 
-                    <td className={item.isOverdue ? "font-semibold text-red-600" : ""}>
-                      {new Date(`${item.dueDate}T00:00:00`).toLocaleDateString()}
+                    <td
+                      className={
+                        item.isOverdue ? "font-semibold text-red-600" : ""
+                      }
+                    >
+                      {new Date(
+                        `${item.dueDate}T00:00:00`
+                      ).toLocaleDateString()}
                       {item.isOverdue ? " · Overdue" : ""}
                     </td>
 
@@ -1365,14 +1156,18 @@ export default function CommunicationPage() {
                         <>
                           <button
                             className="text-sm text-emerald-700 hover:underline"
-                            onClick={() => void updateFollowup(item, "Completed")}
+                            onClick={() =>
+                              void updateFollowup(item, "Completed")
+                            }
                           >
                             Mark complete
                           </button>
 
                           <button
                             className="ml-3 text-sm text-slate-500 hover:underline"
-                            onClick={() => void updateFollowup(item, "Cancelled")}
+                            onClick={() =>
+                              void updateFollowup(item, "Cancelled")
+                            }
                           >
                             Cancel
                           </button>
@@ -1380,7 +1175,9 @@ export default function CommunicationPage() {
                       ) : (
                         <button
                           className="text-sm text-blue-700 hover:underline"
-                          onClick={() => void updateFollowup(item, "Pending")}
+                          onClick={() =>
+                            void updateFollowup(item, "Pending")
+                          }
                         >
                           Reopen
                         </button>
@@ -1405,7 +1202,9 @@ export default function CommunicationPage() {
         <div className="grid gap-4 xl:grid-cols-3">
           <section className="space-y-3 xl:col-span-2">
             <form onSubmit={createPost} className="card card-body">
-              <h2 className="card-title">Share with the volunteer community</h2>
+              <h2 className="card-title">
+                Share with the volunteer community
+              </h2>
 
               <textarea
                 className={`${inputClass} mt-2 min-h-24`}
@@ -1503,7 +1302,9 @@ export default function CommunicationPage() {
               ))}
 
               {!notices.length && (
-                <p className="text-xs text-slate-500">No notifications.</p>
+                <p className="text-xs text-slate-500">
+                  No notifications.
+                </p>
               )}
             </section>
 
@@ -1546,7 +1347,9 @@ export default function CommunicationPage() {
 
           {reports.length > 0 && (
             <section className="card card-body xl:col-span-3">
-              <h2 className="card-title">Community moderation queue</h2>
+              <h2 className="card-title">
+                Community moderation queue
+              </h2>
 
               {reports.map(report => (
                 <div

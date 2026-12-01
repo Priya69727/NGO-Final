@@ -308,10 +308,34 @@ PLAN_SECTIONS = {
     "hr": {
         "title": "Human Resources",
         "fields": [
-            "teamLead", "staffAssigned", "volunteersRequired",
-            "volunteerRoles", "externalConsultants", "trainingNeeds",
-            "authorityStaff", "officeStaff", "fieldStaff",
-            "staffQuantity", "salaryPackage", "totalSalaryCost"
+            "teamLead",
+            "staffAssigned",
+            "volunteersRequired",
+            "volunteerRoles",
+            "externalConsultants",
+            "trainingNeeds",
+
+            "authorityStaff",
+            "authorityStaffCount",
+
+            "officeStaff",
+            "officeStaffCount",
+
+            "fieldStaff",
+            "fieldStaffCount",
+
+            "externalConsultantsCount",
+
+            "requestingDepartment",
+            "qualificationRequired",
+            "employmentType",
+            "joiningDate",
+            "engagementDuration",
+            "salaryRange",
+
+            "staffQuantity",
+            "salaryPackage",
+            "totalSalaryCost"
         ],
         "required": ["teamLead", "staffAssigned", "volunteersRequired"],
     },

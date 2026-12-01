@@ -358,6 +358,76 @@ def _validate_people_values(db, resource: str, table: Table, values: dict[str, A
 def _serialize(row) -> dict[str, Any]:
     return {_camel_case(key): value for key, value in dict(row).items()}
 
+def _create_payroll_expense(db, payroll_row: dict, user) -> None:
+    """Create exactly one project expense for a confirmed payroll payment."""
+
+    if payroll_row.get("payment_status") != "Paid":
+        return
+
+    project_id = payroll_row.get("project_id")
+    payment_date = payroll_row.get("payment_date")
+    net_salary = Decimal(str(payroll_row.get("net_salary") or 0))
+
+    if not project_id:
+        raise HTTPException(
+            status_code=422,
+            detail="Select a project before marking payroll as Paid.",
+        )
+
+    if not payment_date:
+        raise HTTPException(
+            status_code=422,
+            detail="Payment date is required for a Paid payroll record.",
+        )
+
+    if net_salary <= 0:
+        raise HTTPException(
+            status_code=422,
+            detail="Paid payroll amount must be greater than zero.",
+        )
+
+    payroll_id = payroll_row["id"]
+
+    expenses = _table(db, "expenses")
+
+    # Idempotency check: a payroll record can create only one expense.
+    existing = db.execute(
+        select(expenses.c.id).where(
+            expenses.c.payroll_record_id == payroll_id
+        )
+    ).first()
+
+    if existing:
+        return
+
+    staff = _table(db, "staff")
+    employee = db.execute(
+        select(staff.c.full_name).where(
+            staff.c.id == payroll_row["staff_id"]
+        )
+    ).scalar_one_or_none()
+
+    if not employee:
+        raise HTTPException(
+            status_code=404,
+            detail="Employee associated with this payroll record was not found.",
+        )
+
+    period = payroll_row.get("payroll_period") or ""
+
+    db.execute(
+        insert(expenses).values(
+            project_id=project_id,
+            expense_date=payment_date,
+            section="Salaries",
+            head="Staff Payroll",
+            description=f"Salary payment for {employee}, payroll period {period}",
+            amount=net_salary,
+            paid_to=employee,
+            added_by=str(user.id),
+            payroll_record_id=payroll_id,
+        )
+    )
 
 def _audit_table(db) -> Table:
     with _tables_lock:
@@ -456,48 +526,145 @@ def create_record(resource: str, payload: dict[str, Any], user: CurrentUser, db:
     table = _table(db, resource)
     values = _values(table, payload, inserting=True)
     _validate_people_values(db, resource, table, values)
+
     try:
-        result = db.execute(insert(table).values(**values).returning(*table.columns)).mappings().one()
-        row = _serialize(result)
-        key = str(row.get(_camel_case(next(iter(table.primary_key.columns)).name), ""))
-        _record_audit(db, user, "create", resource, key, {"fields": sorted(values)})
+        result = db.execute(
+            insert(table).values(**values).returning(*table.columns)
+        ).mappings().one()
+
+        row = dict(result)
+
+        if resource == "staff-payroll":
+            _create_payroll_expense(db, row, user)
+
+        serialized = _serialize(row)
+        key = str(serialized.get(_camel_case(next(iter(table.primary_key.columns)).name), ""))
+
+        _record_audit(
+            db,
+            user,
+            "create",
+            resource,
+            key,
+            {"fields": sorted(values)},
+        )
+
         db.commit()
-        return row
+        return serialized
+
     except IntegrityError as error:
         db.rollback()
-        raise HTTPException(status_code=409, detail="The record conflicts with existing data or a database constraint.") from error
+        raise HTTPException(
+            status_code=409,
+            detail="The record conflicts with existing data or a database constraint.",
+        ) from error
+
     except (DataError, StatementError) as error:
         db.rollback()
-        raise HTTPException(status_code=422, detail="One or more fields have an invalid value.") from error
-
-
+        raise HTTPException(
+            status_code=422,
+            detail="One or more fields have an invalid value.",
+        ) from error
 def update_record(resource: str, record_id: str, payload: dict[str, Any], user: CurrentUser, db: DbSession):
     _require_role(user, WRITE_ROLES.get(resource, set()))
     table = _table(db, resource)
+
     if len(table.primary_key.columns) != 1:
-        raise HTTPException(status_code=501, detail="This resource does not support record updates.")
+        raise HTTPException(
+            status_code=501,
+            detail="This resource does not support record updates.",
+        )
+
     values = _values(table, payload, inserting=False)
     _validate_people_values(db, resource, table, values, record_id)
+
     key = next(iter(table.primary_key.columns))
     value = _convert_value(key, record_id)
+
     try:
-        result = db.execute(
-            update(table).where(key == value).values(**values).returning(*table.columns)
+        existing = db.execute(
+            select(table).where(key == value).with_for_update()
         ).mappings().first()
+
+        if existing is None:
+            raise HTTPException(status_code=404, detail="Record not found.")
+
+        if resource == "staff-payroll":
+            was_paid = existing.get("payment_status") == "Paid"
+            next_status = values.get(
+                "payment_status",
+                existing.get("payment_status"),
+            )
+
+            if was_paid:
+                if next_status != "Paid":
+                    raise HTTPException(
+                        status_code=409,
+                        detail="A paid payroll record cannot be changed back to an unpaid status. Record a separate correction through Finance.",
+                    )
+
+                protected_fields = {
+                    "staff_id",
+                    "project_id",
+                    "payroll_period",
+                    "basic_salary",
+                    "allowances",
+                    "deductions",
+                    "net_salary",
+                    "payment_date",
+                    "payment_method",
+                    "transaction_reference",
+                }
+
+                if protected_fields.intersection(values):
+                    raise HTTPException(
+                        status_code=409,
+                        detail="Financial details of an already paid payroll record cannot be edited.",
+                    )
+
+        result = db.execute(
+            update(table)
+            .where(key == value)
+            .values(**values)
+            .returning(*table.columns)
+        ).mappings().first()
+
         if result is None:
             db.rollback()
             raise HTTPException(status_code=404, detail="Record not found.")
-        row = _serialize(result)
-        _record_audit(db, user, "update", resource, record_id, {"fields": sorted(values)})
+
+        row = dict(result)
+
+        if resource == "staff-payroll":
+            _create_payroll_expense(db, row, user)
+
+        serialized = _serialize(row)
+
+        _record_audit(
+            db,
+            user,
+            "update",
+            resource,
+            record_id,
+            {"fields": sorted(values)},
+        )
+
         db.commit()
-        return row
+        return serialized
+
     except IntegrityError as error:
         db.rollback()
-        raise HTTPException(status_code=409, detail="The update conflicts with existing data or a database constraint.") from error
+        raise HTTPException(
+            status_code=409,
+            detail="The update conflicts with existing data or a database constraint.",
+        ) from error
+
     except (DataError, StatementError) as error:
         db.rollback()
-        raise HTTPException(status_code=422, detail="One or more fields have an invalid value.") from error
-
+        raise HTTPException(
+            status_code=422,
+            detail="One or more fields have an invalid value.",
+        ) from error
 
 def delete_record(resource: str, record_id: str, user: CurrentUser, db: DbSession):
     _require_role(user, WRITE_ROLES.get(resource, set()))

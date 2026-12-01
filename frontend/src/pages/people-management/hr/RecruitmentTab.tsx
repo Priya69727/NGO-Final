@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Plus, Eye, UserCheck, CheckCircle2, AlertCircle, RefreshCw, FileText, Calendar, Star, Download, Upload } from 'lucide-react';
 import { Avatar, DataTable, DetailDrawer, FilterBar, InfoGrid, Modal, PhoneField, SelectField, StatusBadge, TextAreaField, TextField, ACCENT, type Column } from '../../../components/people';
 import { peopleApi, type HrApplicant, type HrRequirement, type Department } from '../../../services/peopleApi';
-
+import HrProjectNotifications from '../../../components/resources/HrProjectNotifications';
 interface Props {
   departments: Department[];
   requirements: HrRequirement[];
@@ -297,6 +297,8 @@ export default function RecruitmentTab({ departments, requirements, activeRequir
 
   return (
     <div className="flex flex-col gap-4">
+      {/* Notifications received from Project Management */}
+      <HrProjectNotifications />
       {notification && (
         <div className="p-3 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 flex items-center gap-2 text-emerald-800 dark:text-emerald-200 text-sm">
           <CheckCircle2 size={16} className="text-emerald-600" />

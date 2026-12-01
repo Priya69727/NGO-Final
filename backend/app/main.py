@@ -25,6 +25,7 @@ from app.api.portal import router as portal_router
 from app.api.projects import router as projects_router
 from app.api.proposals import router as proposals_router
 from app.api.reports import router as reports_router
+from app.api.department_tracking import router as department_tracking_router
 
 logger = logging.getLogger(__name__)
 
@@ -89,3 +90,4 @@ app.include_router(communications_router)
 app.include_router(reports_router)
 app.include_router(portal_router)
 app.include_router(community_router)
+app.include_router(department_tracking_router)

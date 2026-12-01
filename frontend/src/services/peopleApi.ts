@@ -170,6 +170,7 @@ export interface StaffPerformanceReview {
 export interface StaffPayrollRecord {
   id: string;
   staffId: string;
+  projectId?: string | null;
   payrollPeriod: string;
   basicSalary: number;
   allowances: number;
