@@ -4,7 +4,7 @@ import { Target, Users, DollarSign, MapPin, BarChart2, Briefcase } from 'lucide-
 import { useAuth } from '../../context/AuthContext';
 import {
   completePlanning, getPlanning, listApprovedForPlanning, savePlanning,
-  type PlanningData, type ProposalRecord,
+  type PlanningData, type ProposalRecord, submitProjectHrRequirements,
 } from '../../services/proposalApi';
 
 const sectionStyle: Record<string, { icon: React.ReactNode; color: string }> = {
@@ -80,11 +80,25 @@ const LABELS: Record<string, string> = {
   externalConsultants: 'External Consultants',
   trainingNeeds: 'Training Needs',
   authorityStaff: 'Authority-level Staff Requirements',
+  authorityStaffCount: 'Number of Authority-level Staff Required',
+
   officeStaff: 'Office Staff Requirements',
+  officeStaffCount: 'Number of Office Staff Required',
+
   fieldStaff: 'Field Staff Requirements',
+  
+  fieldStaffCount: 'Number of Field Staff Required',
+
+  externalConsultantsCount: 'Number of External Consultants Required',
+  requestingDepartment: 'Department Requiring Staff',
+  qualificationRequired: 'Required Qualification',
+  employmentType: 'Employment Type',
+  joiningDate: 'Expected Joining Date',
+  engagementDuration: 'Employment / Engagement Duration',
+  salaryRange: 'Expected Salary Range (₹)',
   staffQuantity: 'Total Staff Quantity',
-  salaryPackage: 'Salary Package Details',
-  totalSalaryCost: 'Total Salary Cost',
+  salaryPackage: 'Estimated Salary Package Details',
+  totalSalaryCost: 'Estimated Total Salary Cost (₹)',
 
   venueSite: 'Venue or Project Site',
   equipmentNeeded: 'Equipment Needed',
@@ -126,7 +140,7 @@ const LABELS: Record<string, string> = {
   departmentPriority7: 'Department Priority 7',
 };
 const LONG =
-  /why|problem|mission|impact|kpis|outcomes|phase|timeline|milestones|needs|criteria|team|stakeholders|partners|ngos|staff|volunteerRoles|consultants|training|logistics|transportation|operations|assets|sponsorship|funding|donors|callToAction|geography|remark/i;
+  /why|problem|mission|impact|kpis|outcomes|phase|timeline|milestones|needs|criteria|team|stakeholders|partners|ngos|staff|volunteerRoles|consultants|training|logistics|transportation|operations|assets|sponsorship|funding|donors|callToAction|geography|remark|qualification|salaryPackage|engagementDuration/i;
 export default function PlanningPage() {
   const { user } = useAuth();
   // Only Project Managers build the plan; Admins and others can view it.
@@ -204,6 +218,126 @@ export default function PlanningPage() {
     finally { setBusy(false); }
   };
 
+const submitHrRequirements = async () => {
+  if (!selected || !draft.hr) return;
+
+  const staffingFields = [
+    {
+      field: 'authorityStaff',
+      countField: 'authorityStaffCount',
+      label: 'Authority-level staff',
+    },
+    {
+      field: 'officeStaff',
+      countField: 'officeStaffCount',
+      label: 'Office staff',
+    },
+    {
+      field: 'fieldStaff',
+      countField: 'fieldStaffCount',
+      label: 'Field staff',
+    },
+    {
+      field: 'externalConsultants',
+      countField: 'externalConsultantsCount',
+      label: 'External consultants',
+    },
+  ];
+
+  const proposal = proposals.find(p => p.id === selected);
+
+  const requirements: {
+    title: string;
+    designation: string;
+    openings: number;
+    urgency: 'Medium';
+    description: string;
+    skills: string;
+  }[] = [];
+
+  for (const item of staffingFields) {
+    const roleDescription =
+      (draft.hr[item.field] || '').trim();
+
+    const rawCount =
+      (draft.hr[item.countField] || '').trim();
+
+    if (!roleDescription && !rawCount) continue;
+
+    const openings = Number(rawCount);
+
+    if (
+      !Number.isInteger(openings) ||
+      openings < 1 ||
+      openings > 500
+    ) {
+      setError(
+        `Enter a valid number of openings (1–500) for ${item.label}.`
+      );
+      return;
+    }
+
+    const details = [
+      `Project: ${proposal?.title || selected}`,
+      `Project start date: ${proposal?.startDate || 'Not specified'}`,
+      `Project end date: ${proposal?.endDate || 'Not specified'}`,
+      `Project duration: ${draft.overview?.duration || 'Not specified'}`,
+      `Requesting department: ${draft.hr.requestingDepartment || 'Not specified'}`,
+      `Qualification: ${draft.hr.qualificationRequired || 'Not specified'}`,
+      `Employment type: ${draft.hr.employmentType || 'Not specified'}`,
+      `Expected joining date: ${draft.hr.joiningDate || 'Not specified'}`,
+      `Engagement duration: ${draft.hr.engagementDuration || 'Not specified'}`,
+      `Expected salary range: ${draft.hr.salaryRange || 'Not specified'}`,
+      `Estimated salary package details: ${draft.hr.salaryPackage || 'Not specified'}`,
+      `Estimated total salary cost (planning estimate only): ${draft.hr.totalSalaryCost || 'Not specified'}`,
+      'Payroll note: HR maintains approved salary and employment details. Finance records actual salary payments separately in Resources & Budget against the relevant project. This request does not create an actual payroll expense.',
+      `Role requirements: ${roleDescription || 'Not specified'}`,
+    ];
+
+    requirements.push({
+      title: `${item.label} requirement`,
+      designation: item.label,
+      openings,
+      urgency: 'Medium',
+      description: details.join('\n'),
+      skills: [
+        draft.hr.trainingNeeds,
+        draft.hr.volunteerRoles,
+      ].filter(Boolean).join('\n'),
+    });
+  }
+
+  if (!requirements.length) {
+    setError(
+      'Enter at least one staffing category and its number of required positions.'
+    );
+    return;
+  }
+
+  setBusy(true);
+  setError('');
+  setNotice('');
+
+  try {
+    const result = await submitProjectHrRequirements(
+      selected,
+      requirements
+    );
+
+    setNotice(
+      `Successfully submitted ${result.items.length} staffing requirement(s). HR and Admin users have been notified.`
+    );
+  } catch (e) {
+    setError(
+      e instanceof Error
+        ? e.message
+        : 'Unable to submit HR requirements.'
+    );
+  } finally {
+    setBusy(false);
+  }
+};
+
   const pickProposal = (id: string) => { setSelected(id); setParams(id ? { proposal: id } : {}); };
   const setField = (field: string, value: string) => key && setDraft(d => ({ ...d, [key]: { ...d[key], [field]: value } }));
   const dept = plan?.departments.find(d => d.id === activeDept);
@@ -278,14 +412,37 @@ export default function PlanningPage() {
                 return (
                   <div key={field} className={LONG.test(field) ? 'md:col-span-2' : ''}>
                     {label}
-                    {LONG.test(field)
+                    {LONG.test(field) && !field.endsWith('Count')
                       ? <textarea id={id} className="form-input h-20 resize-none" disabled={!canWrite} maxLength={5000} placeholder={`Enter ${(LABELS[field] ?? field).toLowerCase()}...`} value={value} onChange={e => setField(field, e.target.value)} />
                       : <input id={id} className="form-input" disabled={!canWrite} maxLength={5000}
-                          type={field === 'volunteersRequired' ? 'number' : 'text'} min={field === 'volunteersRequired' ? 0 : undefined} step={field === 'volunteersRequired' ? 1 : undefined} placeholder={`Enter ${(LABELS[field] ?? field).toLowerCase()}...`} value={value} onChange={e => setField(field, e.target.value)} />}
+                          type={
+                            field === 'joiningDate'
+                              ? 'date'
+                              : field === 'volunteersRequired' || field.endsWith('Count') || field === 'staffQuantity' || field === 'totalSalaryCost'
+                                ? 'number'
+                                : 'text'
+                          }
+                          min={
+                            field === 'volunteersRequired' || field.endsWith('Count') || field === 'staffQuantity' || field === 'totalSalaryCost'
+                              ? 0
+                              : undefined
+                          }
+                          step={field === 'totalSalaryCost' ? '0.01' : 1}
+                          placeholder={`Enter ${(LABELS[field] ?? field).toLowerCase()}...`}
+                          value={value}
+                          onChange={e => setField(field, e.target.value)} />}
                   </div>
                 );
               })}
             </div>
+            {key === 'hr' && canWrite && (
+              <div className="px-6 pb-4">
+                <button type="button" className="btn-secondary" disabled={busy} onClick={() => void submitHrRequirements()}>
+                  {busy ? 'Submitting…' : 'Submit staffing requirements to HR'}
+                </button>
+                <p className="mt-2 text-xs text-slate-500">This creates HR requirement records and sends in-app notifications to HR department users and Admins.</p>
+              </div>
+            )}
             <div className="px-6 py-4 border-t border-slate-100 flex items-center justify-between gap-3 flex-wrap">
               <button className="btn-secondary" onClick={() => setActiveSection(s => Math.max(0, s - 1))} disabled={activeSection === 0}>← Previous</button>
               {canWrite && (

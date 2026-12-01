@@ -76,3 +76,18 @@ export const getPlanning = (id: string) => apiRequest<PlanningData>(`/proposals/
 export const savePlanning = (id: string, body: { sections?: Record<string, Record<string, string>>; departments?: Record<string, { responsible?: string; notes?: string }> }) =>
   apiRequest<PlanningData>(`/proposals/${id}/planning`, { method: 'PUT', body: JSON.stringify(body) });
 export const completePlanning = (id: string) => apiRequest<PlanningData>(`/proposals/${id}/planning/complete`, { method: 'POST', body: JSON.stringify({}) });
+
+
+export interface ProjectHrRequirementInput {
+  title: string;
+  designation: string;
+  openings: number;
+  urgency: 'Low' | 'Medium' | 'High' | 'Critical';
+  description: string;
+  skills: string;
+}
+
+export const submitProjectHrRequirements = (proposalId: string, requirements: ProjectHrRequirementInput[]) =>
+  apiRequest<{ items: unknown[]; notified: boolean }>(`/proposals/${proposalId}/hr-requirements`, {
+    method: 'POST', body: JSON.stringify({ requirements }),
+  });

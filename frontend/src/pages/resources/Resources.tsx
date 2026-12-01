@@ -13,7 +13,10 @@ import {
   apiList, apiCreate, apiUpdate, apiDelete,
 } from '../../services/apiClient';
 import PortfolioOverview from './PortfolioOverview';
-
+import {
+  DepartmentTrackingPanel,
+  RecordAttachmentsPanel,
+} from '../../components/resources/DepartmentTrackingPanels';
 type Tab = 'overview' | 'budget' | 'expenses' | 'inventory' | 'funding';
 
 interface Project {
@@ -158,7 +161,25 @@ export default function ResourcesPage() {
   const selectedProject = projects.find(
     project => project.id === projectId
   );
+  const attachmentRecords = [
+    ...budgetItems.map(item => ({
+      id: item.id,
+      label: `Budget: ${item.itemName}`,
+      ownerType: 'budget-item' as const,
+    })),
 
+    ...expenses.map(item => ({
+      id: item.id,
+      label: `Expense: ${item.head}`,
+      ownerType: 'expense' as const,
+    })),
+
+    ...resources.map(item => ({
+      id: item.id,
+      label: `Resource: ${item.name}`,
+      ownerType: 'resource' as const,
+    })),
+  ];
   // Load projects from the backend.
   useEffect(() => {
     let active = true;
@@ -1424,7 +1445,29 @@ export default function ResourcesPage() {
           )}
         </>
       )}
+      {/* Department-wise budget tracking */}
+      {activeTab === 'budget' && projectId && (
+        <DepartmentTrackingPanel
+          projectId={projectId}
+          module="budget"
+        />
+      )}
 
+      {/* Department-wise resource tracking */}
+      {activeTab === 'inventory' && projectId && (
+        <DepartmentTrackingPanel
+          projectId={projectId}
+          module="resource"
+        />
+      )}
+
+      {/* Supporting documents, bills and photographs */}
+      {activeTab !== 'overview' && projectId && (
+        <RecordAttachmentsPanel
+          projectId={projectId}
+          records={attachmentRecords}
+        />
+      )}
       {/* ADD / EDIT MODAL */}
       {modalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-slate-950/50 p-4">

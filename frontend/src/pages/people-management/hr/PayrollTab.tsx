@@ -2,20 +2,26 @@ import { useEffect, useState } from 'react';
 import { DollarSign, Plus, CheckCircle2, AlertCircle, RefreshCw, CreditCard, ArrowUpRight, ArrowDownRight, Wallet } from 'lucide-react';
 import { Avatar, DataTable, FilterBar, Modal, SelectField, StatusBadge, TextField, ACCENT, type Column } from '../../../components/people';
 import { peopleApi, type StaffProfile, type StaffPayrollRecord } from '../../../services/peopleApi';
-
+import { apiList } from '../../../services/apiClient';
 interface Props {
   employees: StaffProfile[];
   onRefreshStats?: () => void;
 }
 
 const PAYMENT_STATUSES: StaffPayrollRecord['paymentStatus'][] = ['Pending', 'Processing', 'Paid', 'On Hold'];
-
+interface PayrollProject {
+  id: string;
+  name: string;
+  projectCode?: string;
+  status?: string;
+}
 export default function PayrollTab({ employees, onRefreshStats }: Props) {
   const [payrollRecords, setPayrollRecords] = useState<StaffPayrollRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notification, setNotification] = useState<string | null>(null);
-
+  const [projects, setProjects] = useState<PayrollProject[]>([]);
+  const [projectId, setProjectId] = useState('');
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('All');
   const [periodFilter, setPeriodFilter] = useState('All');
@@ -27,7 +33,7 @@ export default function PayrollTab({ employees, onRefreshStats }: Props) {
   const [basic, setBasic] = useState('35000');
   const [allowances, setAllowances] = useState('5000');
   const [deductions, setDeductions] = useState('2000');
-  const [paymentStatus, setPaymentStatus] = useState<StaffPayrollRecord['paymentStatus']>('Paid');
+  const [paymentStatus, setPaymentStatus] = useState<StaffPayrollRecord['paymentStatus']>('Pending');
   const [paymentMethod, setPaymentMethod] = useState('Bank Transfer');
   const [paymentDate, setPaymentDate] = useState(new Date().toISOString().slice(0, 10));
   const [transRef, setTransRef] = useState('');
@@ -48,7 +54,16 @@ export default function PayrollTab({ employees, onRefreshStats }: Props) {
   };
 
   useEffect(() => {
-    void fetchPayroll();
+    const loadProjects = async () => {
+      try {
+        const result = await apiList<PayrollProject>('projects', { limit: 200 });
+        setProjects(result.items || []);
+      } catch (err) {
+        console.error('Failed to load projects for payroll:', err);
+      }
+    };
+
+    void loadProjects();
   }, []);
 
   const showNotice = (msg: string) => {
@@ -85,25 +100,36 @@ export default function PayrollTab({ employees, onRefreshStats }: Props) {
       setFormError('Financial amounts cannot be negative.');
       return;
     }
+    if (!projectId) {
+      setFormError('Please select the project for this salary expense.');
+      return;
+    }    
 
     setSaving(true);
     try {
       const created = await peopleApi.createStaffPayroll({
         staffId,
+        projectId,
         payrollPeriod: period.trim(),
         basicSalary: Number(basic) || 0,
         allowances: Number(allowances) || 0,
         deductions: Number(deductions) || 0,
         netSalary: netCalculated,
         paymentStatus,
-        paymentDate: paymentDate || undefined,
+        paymentDate: paymentStatus === 'Paid'
+          ? (paymentDate || new Date().toISOString().slice(0, 10))
+          : undefined,
         paymentMethod,
         transactionReference: transRef.trim() || undefined,
       });
 
       setPayrollRecords(prev => [created, ...prev]);
       setAddOpen(false);
-      showNotice(`Payroll record for period ${period} created successfully.`);
+      showNotice(
+        paymentStatus === 'Paid'
+          ? `Payment recorded and project payroll expense created for ${period}.`
+          : `Payroll record for ${period} saved. No expense created until payment is marked Paid.`
+      );
       if (onRefreshStats) onRefreshStats();
     } catch (err: any) {
       setFormError(err?.message || 'Failed to record payroll entry.');
@@ -171,6 +197,14 @@ export default function PayrollTab({ employees, onRefreshStats }: Props) {
       render: r => <span className="font-bold text-slate-700 dark:text-slate-300">{r.payrollPeriod}</span>,
     },
     {
+      header: 'Project',
+      render: r => (
+        <span className="text-xs text-slate-600 dark:text-slate-300">
+          {projects.find(p => p.id === r.projectId)?.name || 'Not assigned'}
+        </span>
+      ),
+    },    
+    {
       header: 'Basic Salary',
       render: r => <span className="text-xs">₹{Number(r.basicSalary).toLocaleString()}</span>,
     },
@@ -203,7 +237,11 @@ export default function PayrollTab({ employees, onRefreshStats }: Props) {
           {r.paymentStatus !== 'Paid' ? (
             <button
               className="btn-primary text-xs py-1 px-2.5"
-              onClick={() => handleStatusChange(r.id, 'Paid')}
+                onClick={() => {
+                  setProjectId('');
+                  setPaymentStatus('Pending');
+                  setAddOpen(true);
+                }}
             >
               Mark Paid
             </button>
@@ -335,6 +373,16 @@ export default function PayrollTab({ employees, onRefreshStats }: Props) {
           options={employees.map(e => e.fullName)}
           wide
         />
+        <SelectField
+          label="Project *"
+          value={projects.find(p => p.id === projectId)?.name || ''}
+          onChange={name => {
+            const selected = projects.find(p => p.name === name);
+            setProjectId(selected?.id || '');
+          }}
+          options={projects.map(p => p.name)}
+          wide
+        />   
         <TextField
           label="Payroll Period (e.g. 2026-03) *"
           value={period}
