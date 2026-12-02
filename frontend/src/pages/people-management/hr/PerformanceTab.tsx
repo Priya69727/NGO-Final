@@ -276,12 +276,9 @@ export default function PerformanceTab({ employees, onRefreshStats }: Props) {
         )}
         <SelectField
           label="Select Employee *"
-          value={employees.find(e => e.id === formStaffId)?.fullName || ''}
-          onChange={v => {
-            const found = employees.find(e => e.fullName === v);
-            setFormStaffId(found ? found.id : '');
-          }}
-          options={employees.map(e => e.fullName)}
+          value={formStaffId}
+          onChange={setFormStaffId}
+          options={employees.map(e => ({ label: `${e.employeeCode} - ${e.fullName}`, value: e.id }))}
           wide
         />
         <SelectField

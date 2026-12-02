@@ -29,7 +29,7 @@ export default function PayrollTab({ employees, onRefreshStats }: Props) {
   // Add Modal
   const [addOpen, setAddOpen] = useState(false);
   const [staffId, setStaffId] = useState(employees[0]?.id || '');
-  const [period, setPeriod] = useState('2026-03');
+  const [period, setPeriod] = useState(new Date().toISOString().slice(0, 7));
   const [basic, setBasic] = useState('35000');
   const [allowances, setAllowances] = useState('5000');
   const [deductions, setDeductions] = useState('2000');
@@ -39,6 +39,7 @@ export default function PayrollTab({ employees, onRefreshStats }: Props) {
   const [transRef, setTransRef] = useState('');
   const [formError, setFormError] = useState('');
   const [saving, setSaving] = useState(false);
+  const [deductionSummary, setDeductionSummary] = useState<Awaited<ReturnType<typeof peopleApi.getPayrollDeductionSummary>> | null>(null);
 
   const fetchPayroll = async () => {
     setLoading(true);
@@ -66,20 +67,34 @@ export default function PayrollTab({ employees, onRefreshStats }: Props) {
     void loadProjects();
   }, []);
 
+  useEffect(() => {
+    if (!addOpen || !staffId || !/^\d{4}-\d{2}$/.test(period)) {
+      setDeductionSummary(null);
+      return;
+    }
+    void peopleApi.getPayrollDeductionSummary(staffId, period)
+      .then(summary => {
+        setDeductionSummary(summary);
+        setBasic(String(summary.monthlySalary));
+        setAllowances('0');
+        setDeductions(String(summary.totalSalaryDeduction));
+      })
+      .catch(() => setDeductionSummary(null));
+  }, [addOpen, staffId, period]);
+
   const showNotice = (msg: string) => {
     setNotification(msg);
     setTimeout(() => setNotification(null), 3500);
   };
 
-  const handleEmployeeChange = (selectedName: string) => {
-    const emp = employees.find(e => e.fullName === selectedName);
+  const handleEmployeeChange = (selectedId: string) => {
+    const emp = employees.find(e => e.id === selectedId);
     if (emp) {
       setStaffId(emp.id);
       if (emp.salary) {
-        const base = Number(emp.salary);
-        setBasic(String(Math.round(base * 0.75)));
-        setAllowances(String(Math.round(base * 0.25)));
-        setDeductions(String(Math.round(base * 0.05)));
+        setBasic(String(Number(emp.salary)));
+        setAllowances('0');
+        setDeductions('0');
       }
     }
   };
@@ -115,6 +130,13 @@ export default function PayrollTab({ employees, onRefreshStats }: Props) {
         allowances: Number(allowances) || 0,
         deductions: Number(deductions) || 0,
         netSalary: netCalculated,
+        monthlySalary: (deductionSummary?.monthlySalary ?? Number(basic)) || 0,
+        totalWorkingDays: deductionSummary?.totalWorkingDays ?? 0,
+        totalPresentDays: deductionSummary?.totalPresentDays ?? 0,
+        approvedLeaveDays: deductionSummary?.approvedLeaveDays ?? 0,
+        unauthorizedAbsentDays: deductionSummary?.unauthorizedAbsentDays ?? 0,
+        perDaySalary: deductionSummary?.perDaySalary ?? 0,
+        totalSalaryDeduction: deductionSummary?.totalSalaryDeduction ?? 0,
         paymentStatus,
         paymentDate: paymentStatus === 'Paid'
           ? (paymentDate || new Date().toISOString().slice(0, 10))
@@ -215,6 +237,18 @@ export default function PayrollTab({ employees, onRefreshStats }: Props) {
           <span className="text-emerald-700 dark:text-emerald-400 font-semibold">+₹{Number(r.allowances).toLocaleString()}</span>
           <span className="text-slate-400 mx-1">/</span>
           <span className="text-rose-600 font-semibold">-₹{Number(r.deductions).toLocaleString()}</span>
+        </div>
+      ),
+    },
+    {
+      header: 'Attendance Calculation',
+      render: r => (
+        <div className="text-[11px] text-slate-600 dark:text-slate-300">
+          <div>{r.totalWorkingDays ?? 0} working / {r.totalPresentDays ?? 0} present</div>
+          <div>{r.approvedLeaveDays ?? 0} approved leave days</div>
+          <div>{r.unauthorizedAbsentDays ?? 0} unauthorized absent</div>
+          <div>₹{Number(r.perDaySalary ?? 0).toLocaleString()} per day</div>
+          <div className="font-bold text-rose-600">Deduction ₹{Number(r.totalSalaryDeduction ?? r.deductions).toLocaleString()}</div>
         </div>
       ),
     },
@@ -368,9 +402,9 @@ export default function PayrollTab({ employees, onRefreshStats }: Props) {
         )}
         <SelectField
           label="Select Employee *"
-          value={employees.find(e => e.id === staffId)?.fullName || ''}
+          value={staffId}
           onChange={handleEmployeeChange}
-          options={employees.map(e => e.fullName)}
+          options={employees.map(e => ({ label: `${e.employeeCode} - ${e.fullName}`, value: e.id }))}
           wide
         />
         <SelectField
@@ -411,6 +445,21 @@ export default function PayrollTab({ employees, onRefreshStats }: Props) {
           onChange={setDeductions}
           placeholder="PF, TDS, etc."
         />
+        {deductionSummary && (
+          <div className="sm:col-span-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700">
+            <p className="font-bold text-slate-900">Attendance deduction calculation</p>
+            <p className="mt-1">{deductionSummary.calculation}</p>
+            <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
+              <span>Working days: <strong>{deductionSummary.totalWorkingDays}</strong></span>
+              <span>Present: <strong>{deductionSummary.totalPresentDays}</strong></span>
+              <span>Approved leave: <strong>{deductionSummary.approvedLeaveDays}</strong></span>
+              <span>Unauthorized absent: <strong>{deductionSummary.unauthorizedAbsentDays}</strong></span>
+              <span>Per-day: <strong>₹{deductionSummary.perDaySalary.toLocaleString()}</strong></span>
+              <span>Deduction: <strong>₹{deductionSummary.totalSalaryDeduction.toLocaleString()}</strong></span>
+              <span>Net: <strong>₹{deductionSummary.finalNetSalary.toLocaleString()}</strong></span>
+            </div>
+          </div>
+        )}
         <div className="sm:col-span-2 p-3 bg-teal-50 dark:bg-teal-950/40 rounded-lg border border-teal-200 dark:border-teal-800 flex justify-between items-center text-xs">
           <span className="font-semibold text-teal-900 dark:text-teal-200">Net Calculated Salary:</span>
           <span className="text-base font-extrabold text-teal-800 dark:text-teal-300">

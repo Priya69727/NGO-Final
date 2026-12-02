@@ -483,7 +483,8 @@ html[data-theme='dark'] .people-module .data-table tr:hover td { background: var
   select,
   textarea
 ):hover {
-  border-color: #a9bdb8;
+  border: 0;
+  border-bottom: 1px solid #a9bdb8;
 }
 :where(
   input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='file']):not([type='hidden']):not([type='button']):not([type='submit']):not([type='reset']):not([type='color']),
@@ -491,19 +492,40 @@ html[data-theme='dark'] .people-module .data-table tr:hover td { background: var
   textarea
 ):focus {
   outline: none;
-  border-color: #2a8c82;
-  box-shadow: var(--ring);
+  border: 0;
+  border-bottom: 1px solid #2a8c82;
+  box-shadow: none;
 }
 .form-input {
-  border: 1px solid var(--input-border);
-  border-radius: 12px;
-  background: var(--input-bg);
-  padding: 10px 14px;
+  border: 0;
+  border-bottom: 1px solid var(--input-border);
+  border-radius: 0;
+  background: transparent;
+  padding: 10px 0;
 }
-.form-input:hover { border-color: #a9bdb8; }
+.form-input:hover { border: 0; border-bottom: 1px solid #a9bdb8; }
 .form-input:focus {
-  border-color: #2a8c82;
-  box-shadow: var(--ring);
+  border: 0;
+  border-bottom: 1px solid #2a8c82;
+  box-shadow: none;
+}
+.application-underline,
+.application-underline.form-input {
+  border: 0;
+  border-bottom: 1px solid var(--input-border);
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent;
+  padding-left: 0;
+  padding-right: 0;
+}
+.application-underline:hover,
+.application-underline:focus,
+.application-underline.form-input:hover,
+.application-underline.form-input:focus {
+  border: 0;
+  border-bottom: 1px solid #2a8c82;
+  box-shadow: none;
 }
 .form-label {
   font-size: 12px;

@@ -368,10 +368,11 @@ button:has(> svg.lucide-download):disabled {
   select,
   textarea
 ) {
-  border: 1px solid var(--surface-border);
-  border-radius: 10px;
-  background-color: var(--surface);
-  transition: border-color 150ms ease, box-shadow 150ms ease;
+  border: 0;
+  border-bottom: 1px solid var(--surface-border);
+  border-radius: 0;
+  background-color: transparent;
+  transition: border-color 150ms ease;
 }
 :where(
   input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='file']):not([type='hidden']):not([type='button']):not([type='submit']):not([type='reset']):not([type='color']),
@@ -379,25 +380,46 @@ button:has(> svg.lucide-download):disabled {
   textarea
 ):focus {
   outline: none;
-  border-color: var(--primary-color);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary-color) 18%, transparent);
+  border: 0;
+  border-bottom: 1px solid var(--primary-color);
+  box-shadow: none;
 }
 .form-input {
   width: 100%;
-  padding: 9px 12px;
-  border: 1px solid var(--surface-border);
-  border-radius: 10px;
+  padding: 9px 0;
+  border: 0;
+  border-bottom: 1px solid var(--surface-border);
+  border-radius: 0;
   font-size: 13.5px;
   color: var(--text-primary);
-  background: var(--surface);
+  background: transparent;
   outline: none;
-  transition: border-color 0.15s, box-shadow 0.15s;
+  transition: border-color 0.15s;
   font-family: var(--font-body);
 }
-.form-input:hover { border-color: color-mix(in srgb, var(--primary-color) 40%, var(--surface-border)); }
+.form-input:hover { border: 0; border-bottom: 1px solid color-mix(in srgb, var(--primary-color) 40%, var(--surface-border)); }
 .form-input:focus {
-  border-color: var(--primary-color);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary-color) 18%, transparent);
+  border: 0;
+  border-bottom: 1px solid var(--primary-color);
+  box-shadow: none;
+}
+.application-underline,
+.application-underline.form-input {
+  border: 0;
+  border-bottom: 1px solid var(--surface-border);
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent;
+  padding-left: 0;
+  padding-right: 0;
+}
+.application-underline:hover,
+.application-underline:focus,
+.application-underline.form-input:hover,
+.application-underline.form-input:focus {
+  border: 0;
+  border-bottom: 1px solid var(--primary-color);
+  box-shadow: none;
 }
 .search-control {
   display: flex;

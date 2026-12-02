@@ -237,7 +237,9 @@ export default function AttendanceTab({ employees, onRefreshStats }: Props) {
     },
     {
       header: 'Leave Type',
-      render: l => <span className="badge badge-teal font-medium">{l.leaveType}</span>,
+      render: l => (
+        <span className="badge badge-teal font-medium">{l.leaveType}</span>
+      ),
     },
     {
       header: 'Duration',
@@ -382,12 +384,9 @@ export default function AttendanceTab({ employees, onRefreshStats }: Props) {
         )}
         <SelectField
           label="Select Employee *"
-          value={employees.find(e => e.id === attendanceStaffId)?.fullName || ''}
-          onChange={v => {
-            const found = employees.find(e => e.fullName === v);
-            setAttendanceStaffId(found ? found.id : '');
-          }}
-          options={employees.map(e => e.fullName)}
+          value={attendanceStaffId}
+          onChange={setAttendanceStaffId}
+          options={employees.map(e => ({ label: `${e.employeeCode} - ${e.fullName}`, value: e.id }))}
           wide
         />
         <TextField
@@ -428,12 +427,9 @@ export default function AttendanceTab({ employees, onRefreshStats }: Props) {
         )}
         <SelectField
           label="Select Employee *"
-          value={employees.find(e => e.id === leaveStaffId)?.fullName || ''}
-          onChange={v => {
-            const found = employees.find(e => e.fullName === v);
-            setLeaveStaffId(found ? found.id : '');
-          }}
-          options={employees.map(e => e.fullName)}
+          value={leaveStaffId}
+          onChange={setLeaveStaffId}
+          options={employees.map(e => ({ label: `${e.employeeCode} - ${e.fullName}`, value: e.id }))}
           wide
         />
         <SelectField

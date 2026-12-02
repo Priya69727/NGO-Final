@@ -31,9 +31,10 @@ interface Props {
   onChange: (value: string) => void;
   required?: boolean;
   error?: string;
+  underline?: boolean;
 }
 
-export default function PhoneField({ label, value, onChange, required, error }: Props) {
+export default function PhoneField({ label, value, onChange, required, error, underline }: Props) {
   const initial = useMemo(() => parseValue(value), []);
   const [country, setCountry] = useState<CountryCode>(initial?.country ?? 'IN');
   const [nationalNumber, setNationalNumber] = useState(initial?.nationalNumber ?? '');
@@ -74,7 +75,7 @@ export default function PhoneField({ label, value, onChange, required, error }: 
       <div className="grid min-w-0 grid-cols-[minmax(110px,0.85fr)_minmax(0,1.15fr)] gap-2">
         <select
           aria-label="Country calling code"
-          className="form-input min-w-0"
+          className={`form-input min-w-0${underline ? ' application-underline' : ''}`}
           value={country}
           onChange={event => {
             const next = event.target.value as CountryCode;
@@ -98,7 +99,7 @@ export default function PhoneField({ label, value, onChange, required, error }: 
           </span>
           <input
             id={`${id}-number`}
-            className={`form-input w-full min-w-0 flex-1 rounded-l-none ${message ? 'border-rose-400 focus:border-rose-500 focus:ring-rose-200' : ''}`}
+            className={`form-input w-full min-w-0 flex-1 rounded-l-none ${underline ? 'application-underline' : ''} ${message ? 'border-rose-400 focus:border-rose-500 focus:ring-rose-200' : ''}`}
             type="tel"
             inputMode="tel"
             autoComplete="tel-national"

@@ -257,6 +257,20 @@ def _validate_people_values(db, resource: str, table: Table, values: dict[str, A
             effective_values[field] = value.strip()
             values[field] = value.strip()
 
+    required_document_fields = {
+        "staff": ("aadhaar_card_url", "pan_card_url", "resume_url"),
+        "hr-applicants": ("resume_url",),
+        "intern-applications": ("resume_url",),
+    }
+    for field in (
+        required_document_fields.get(resource, ())
+        if record_id is None
+        else required_document_fields.get(resource, ())
+    ):
+        value = effective_values.get(field)
+        if value is None or (isinstance(value, str) and not value.strip()):
+            raise HTTPException(status_code=422, detail=f"{_camel_case(field)} is required.")
+
     email = values.get("email")
     if email is not None:
         normalized_email = email.strip().lower()
@@ -334,6 +348,17 @@ def _validate_people_values(db, resource: str, table: Table, values: dict[str, A
         if starts_on and ends_on and ends_on < starts_on:
             raise HTTPException(status_code=422, detail="Assignment end date cannot be earlier than its start date.")
 
+    if resource == "staff-payroll" and record_id is None:
+        staff_id = effective_values.get("staff_id")
+        period = effective_values.get("payroll_period")
+        if staff_id and period:
+            conditions = [
+                table.c.staff_id == staff_id,
+                table.c.payroll_period == period,
+            ]
+            if db.scalar(select(table.c.id).where(*conditions).limit(1)) is not None:
+                raise HTTPException(status_code=409, detail="A payroll record already exists for this employee and month.")
+
     if resource == "staff-leave-applications":
         staff_id = effective_values.get("staff_id")
         starts_on = effective_values.get("starts_on")
@@ -357,6 +382,27 @@ def _validate_people_values(db, resource: str, table: Table, values: dict[str, A
 
 def _serialize(row) -> dict[str, Any]:
     return {_camel_case(key): value for key, value in dict(row).items()}
+
+
+def _record_intern_task_history(db: DbSession, task_id: Any, actor_id: Any, old: dict[str, Any], new: dict[str, Any]) -> None:
+    if not old and not new:
+        return
+    try:
+        history = Table("intern_task_history", _metadata, autoload_with=db.connection())
+    except NoSuchTableError:
+        return
+    for field in sorted(set(old) | set(new)):
+        before = old.get(field)
+        after = new.get(field)
+        if before == after:
+            continue
+        db.execute(insert(history).values(
+            task_id=_convert_value(history.c.task_id, str(task_id)),
+            actor_id=_convert_value(history.c.actor_id, str(actor_id)) if actor_id is not None else None,
+            field_name=field,
+            old_value=before.isoformat() if hasattr(before, "isoformat") else (str(before) if before is not None else None),
+            new_value=after.isoformat() if hasattr(after, "isoformat") else (str(after) if after is not None else None),
+        ))
 
 def _create_payroll_expense(db, payroll_row: dict, user) -> None:
     """Create exactly one project expense for a confirmed payroll payment."""
@@ -540,6 +586,9 @@ def create_record(resource: str, payload: dict[str, Any], user: CurrentUser, db:
         serialized = _serialize(row)
         key = str(serialized.get(_camel_case(next(iter(table.primary_key.columns)).name), ""))
 
+        if resource == "intern-tasks":
+            _record_intern_task_history(db, key, user.id, {}, dict(row))
+
         _record_audit(
             db,
             user,
@@ -634,6 +683,9 @@ def update_record(resource: str, record_id: str, payload: dict[str, Any], user: 
             raise HTTPException(status_code=404, detail="Record not found.")
 
         row = dict(result)
+
+        if resource == "intern-tasks":
+            _record_intern_task_history(db, record_id, user.id, dict(existing), row)
 
         if resource == "staff-payroll":
             _create_payroll_expense(db, row, user)

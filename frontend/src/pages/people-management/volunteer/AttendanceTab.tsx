@@ -20,7 +20,7 @@ export default function AttendanceTab({ volunteers, records, onMark }: Props) {
       <PageTabs tabs={VIEWS} active={view} onChange={setView} accent={ACCENT.volunteer} />
       {view === 'mark' && <form className="card card-body grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end" onSubmit={e => { e.preventDefault();
         onMark({ id: `AT-${String(records.length + 1).padStart(3, '0')}`, volunteerId: f.volunteerId, date: today(), kind: f.kind as AttendanceRec['kind'], target: f.target, status: f.status as AttendanceRec['status'], hours: f.status === 'Absent' ? 0 : Number(f.hours) || 0 }); }}>
-        <SelectField label="Volunteer" value={f.volunteerId} onChange={set('volunteerId')} options={volunteers.map(v => v.id)} />
+        <SelectField label="Volunteer" value={f.volunteerId} onChange={set('volunteerId')} options={volunteers.map(v => ({ label: `${v.id.replace('-', '')} - ${v.name}`, value: v.id }))} />
         <SelectField label="Type" value={f.kind} onChange={set('kind')} options={['Event', 'Project']} />
         <SelectField label={f.kind} value={f.target} onChange={set('target')} options={f.kind === 'Event' ? EVENTS : PROJECTS} />
         <SelectField label="Status" value={f.status} onChange={set('status')} options={['Present', 'Late', 'Absent']} />

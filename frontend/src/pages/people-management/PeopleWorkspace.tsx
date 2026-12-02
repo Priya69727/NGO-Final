@@ -23,7 +23,7 @@ import { Modal, PageHeader, PageTabs, SelectField, TextAreaField, TextField, ACC
 import type { Project } from '../../types/project';
 
 type ViewMode = 'month' | 'week' | 'day';
-type PersonOption = { id: string; type: PeopleAssigneeType; name: string; departmentId?: string | null };
+type PersonOption = { id: string; type: PeopleAssigneeType; name: string; code?: string; departmentId?: string | null };
 type AttendanceEntry = {
   id: string;
   personId: string;
@@ -47,7 +47,7 @@ const startOfWeek = (date: Date) => shiftDate(date, -date.getDay());
 const days = (start: Date, count: number) => Array.from({ length: count }, (_, index) => shiftDate(start, index));
 const dateLabel = (value: string, options: Intl.DateTimeFormatOptions = { month: 'short', day: 'numeric' }) =>
   parseDate(value).toLocaleDateString(undefined, options);
-const peopleLabel = (person: PersonOption) => `${person.name} · ${person.type}`;
+const peopleLabel = (person: PersonOption) => person.code ? `${person.code} - ${person.name}` : `${person.name} · ${person.type}`;
 const dateBetween = (date: string, from: string, to: string) => date.slice(0, 10) >= from && date.slice(0, 10) <= to;
 
 function calendarEventClass(event: PeopleCalendarEvent) {
@@ -270,9 +270,9 @@ function CalendarView() {
       setEvents([...calendar.items, ...holidays].sort((a, b) => a.startDate.localeCompare(b.startDate)));
       setDepartments(departmentResponse.items);
       setPeople([
-        ...employeeResponse.items.map(person => ({ id: person.id, type: 'Employee' as const, name: person.fullName, departmentId: person.departmentId })),
-        ...internResponse.items.map(person => ({ id: person.id, type: 'Intern' as const, name: person.fullName ?? person.internCode ?? 'Intern', departmentId: person.departmentId })),
-        ...volunteerResponse.items.map(person => ({ id: person.id, type: 'Volunteer' as const, name: person.fullName, departmentId: null })),
+        ...employeeResponse.items.map(person => ({ id: person.id, type: 'Employee' as const, name: person.fullName, code: person.employeeCode, departmentId: person.departmentId })),
+        ...internResponse.items.map(person => ({ id: person.id, type: 'Intern' as const, name: person.fullName ?? person.internCode ?? 'Intern', code: person.internCode, departmentId: person.departmentId })),
+        ...volunteerResponse.items.map((person, index) => ({ id: person.id, type: 'Volunteer' as const, name: person.fullName, code: `VOL${String(index + 1).padStart(3, '0')}`, departmentId: null })),
       ]);
     } catch (loadError) {
       setError(loadError instanceof Error ? loadError.message : 'Unable to load calendar data.');
@@ -542,9 +542,9 @@ function TaskManager({ participantView = false }: { participantView?: boolean })
       setTasks(taskResponse.items);
       setDepartments(departmentResponse.items);
       setPeople([
-        ...employeeResponse.items.map(person => ({ id: person.id, type: 'Employee' as const, name: person.fullName, departmentId: person.departmentId })),
-        ...internResponse.items.map(person => ({ id: person.id, type: 'Intern' as const, name: person.fullName ?? person.internCode ?? 'Intern', departmentId: person.departmentId })),
-        ...volunteerResponse.items.map(person => ({ id: person.id, type: 'Volunteer' as const, name: person.fullName, departmentId: null })),
+        ...employeeResponse.items.map(person => ({ id: person.id, type: 'Employee' as const, name: person.fullName, code: person.employeeCode, departmentId: person.departmentId })),
+        ...internResponse.items.map(person => ({ id: person.id, type: 'Intern' as const, name: person.fullName ?? person.internCode ?? 'Intern', code: person.internCode, departmentId: person.departmentId })),
+        ...volunteerResponse.items.map((person, index) => ({ id: person.id, type: 'Volunteer' as const, name: person.fullName, code: `VOL${String(index + 1).padStart(3, '0')}`, departmentId: null })),
       ]);
       setProjects(projectResponse.items);
     } catch (loadError) {
@@ -672,9 +672,9 @@ function AttendanceWorkspace() {
       ]);
       setDepartments(departmentResult.items);
       const peopleList: PersonOption[] = [
-        ...employeeResult.items.map(person => ({ id: person.id, type: 'Employee' as const, name: person.fullName, departmentId: person.departmentId })),
-        ...internResult.items.map(person => ({ id: person.id, type: 'Intern' as const, name: person.fullName ?? person.internCode ?? 'Intern', departmentId: person.departmentId })),
-        ...volunteerResult.items.map(person => ({ id: person.id, type: 'Volunteer' as const, name: person.fullName, departmentId: null })),
+        ...employeeResult.items.map(person => ({ id: person.id, type: 'Employee' as const, name: person.fullName, code: person.employeeCode, departmentId: person.departmentId })),
+        ...internResult.items.map(person => ({ id: person.id, type: 'Intern' as const, name: person.fullName ?? person.internCode ?? 'Intern', code: person.internCode, departmentId: person.departmentId })),
+        ...volunteerResult.items.map((person, index) => ({ id: person.id, type: 'Volunteer' as const, name: person.fullName, code: `VOL${String(index + 1).padStart(3, '0')}`, departmentId: null })),
       ];
       setPeople(peopleList);
       setEntries([
@@ -743,7 +743,7 @@ function AttendanceWorkspace() {
         <div className="mb-3 flex items-center gap-2 font-bold text-slate-800"><Filter size={16} className="text-teal-700" /> Record attendance</div>
         <div className="grid grid-cols-1 items-end gap-3 md:grid-cols-3 lg:grid-cols-6">
           <SelectField label="Person type" value={newType} onChange={value => { setNewType(value as PeopleAssigneeType); setNewPersonId(''); }} options={['Employee', 'Intern', 'Volunteer']} />
-          <SelectField label="Person" required value={newPersonId} onChange={setNewPersonId} options={[{ label: 'Choose person…', value: '' }, ...people.filter(person => person.type === newType).map(person => ({ label: person.name, value: person.id }))]} />
+          <SelectField label="Person" required value={newPersonId} onChange={setNewPersonId} options={[{ label: 'Choose person…', value: '' }, ...people.filter(person => person.type === newType).map(person => ({ label: peopleLabel(person), value: person.id }))]} />
           <TextField label="Date" type="date" required value={date} onChange={setDate} />
           <SelectField label="Status" value={newStatus} onChange={setNewStatus} options={statuses} />
           {newType === 'Volunteer' ? <TextField label="Hours" type="number" step="0.5" value={hours} onChange={setHours} /> : <div />}
@@ -757,7 +757,7 @@ function AttendanceWorkspace() {
         <TextField label="From" type="date" value={from} onChange={setFrom} />
         <TextField label="To" type="date" value={to} onChange={setTo} />
         <SelectField label="Person type" value={personType} onChange={value => { setPersonType(value); setPersonId(''); }} options={[{ label: 'All roles', value: '' }, 'Employee', 'Intern', 'Volunteer']} />
-        <SelectField label="Person" value={personId} onChange={setPersonId} options={[{ label: 'All people', value: '' }, ...activePeople.map(person => ({ label: person.name, value: person.id }))]} />
+        <SelectField label="Person" value={personId} onChange={setPersonId} options={[{ label: 'All people', value: '' }, ...activePeople.map(person => ({ label: peopleLabel(person), value: person.id }))]} />
         <SelectField label="Department" value={departmentFilter} onChange={setDepartmentFilter} options={[{ label: 'All departments', value: '' }, ...departments.map(department => ({ label: department.name, value: department.id }))]} />
         <SelectField label="Status" value={statusFilter} onChange={setStatusFilter} options={[{ label: 'All statuses', value: '' }, ...statuses]} />
       </section>

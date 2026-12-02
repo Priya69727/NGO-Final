@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Plus, Eye, Edit3, CheckCircle2, AlertCircle, RefreshCw, DollarSign, Calendar, Award, X } from 'lucide-react';
 import { Avatar, DataTable, DetailDrawer, FilterBar, InfoGrid, Modal, PhoneField, SectionTitle, SelectField, StatusBadge, SubTabs, TextField, ACCENT, type Column } from '../../../components/people';
 import { peopleApi, type StaffProfile, type Department, type StaffLeaveApplication, type StaffPerformanceReview, type StaffPayrollRecord } from '../../../services/peopleApi';
+import { getIndianNationalHolidays } from '../../../data/nationalHolidays';
 
 interface Props {
   departments: Department[];
@@ -130,8 +131,9 @@ export default function EmployeesTab({ departments, addOpen = false, setAddOpen,
       <input
         type="file"
         accept=".pdf,.jpg,.jpeg,.png,.webp"
-        className="form-input mt-1 !py-2 text-xs"
+        className="application-underline form-input mt-1 !py-2 text-xs"
         disabled={uploadingDocuments[field]}
+        required={!form[field]}
         onChange={event => {
           const file = event.currentTarget.files?.[0];
           if (file) void uploadDocument(field, file);
@@ -172,12 +174,22 @@ export default function EmployeesTab({ departments, addOpen = false, setAddOpen,
   // Add new employee
   const handleAddSubmit = async () => {
     setFormError('');
-    if (!form.fullName.trim()) {
-      setFormError('Full name is required.');
-      return;
-    }
-    if (!form.jobTitle.trim()) {
-      setFormError('Job title / designation is required.');
+    if (!form.fullName.trim()) { setFormError('Full name is required.'); return; }
+    if (!form.jobTitle.trim()) { setFormError('Job title / designation is required.'); return; }
+    if (!form.departmentId) { setFormError('Department is required.'); return; }
+    if (!form.email.trim()) { setFormError('Email address is required.'); return; }
+    if (!form.phone.trim()) { setFormError('Phone number is required.'); return; }
+    if (!form.hiredOn) { setFormError('Hired / joining date is required.'); return; }
+    if (!form.gender) { setFormError('Gender is required.'); return; }
+    if (!form.dateOfBirth) { setFormError('Date of birth is required.'); return; }
+    if (!form.address.trim()) { setFormError('Address is required.'); return; }
+    if (!form.emergencyContact.trim()) { setFormError('Emergency contact is required.'); return; }
+    if (!form.degree.trim() || !form.institution.trim()) { setFormError('Educational qualification and institution are required.'); return; }
+    if (!form.aadhaarCardUrl) { setFormError('Aadhaar Card document is required.'); return; }
+    if (!form.panCardUrl) { setFormError('PAN Card document is required.'); return; }
+    if (!form.resumeUrl) { setFormError('CV / Resume document is required.'); return; }
+    if (!form.bankAccountHolderName.trim() || !form.bankAccountNumber.trim() || !form.ifscCode.trim() || !form.bankName.trim() || !form.branchDetails.trim()) {
+      setFormError('All bank details are required.');
       return;
     }
     if (form.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email)) {
@@ -487,6 +499,7 @@ export default function EmployeesTab({ departments, addOpen = false, setAddOpen,
           onChange={v => setForm(f => ({ ...f, fullName: v }))}
           required
           wide
+          underline
         />
         <TextField
           label="Designation / Role"
@@ -494,29 +507,38 @@ export default function EmployeesTab({ departments, addOpen = false, setAddOpen,
           onChange={v => setForm(f => ({ ...f, jobTitle: v }))}
           placeholder="e.g. Program Coordinator"
           required
+          underline
         />
         <SelectField
           label="Department"
           value={form.departmentId}
           onChange={v => setForm(f => ({ ...f, departmentId: v }))}
           options={departments.map(d => ({ label: d.name, value: d.id }))}
+          required
+          underline
         />
         <TextField
           label="Email Address"
           type="email"
           value={form.email}
           onChange={v => setForm(f => ({ ...f, email: v }))}
+          required
+          underline
         />
         <PhoneField
           label="Phone Number"
           value={form.phone}
           onChange={v => setForm(f => ({ ...f, phone: v }))}
+          required
+          underline
         />
         <SelectField
           label="Employment Type"
           value={form.employmentType}
           onChange={v => setForm(f => ({ ...f, employmentType: v }))}
           options={['Full-time', 'Part-time', 'Contract', 'Consultant']}
+          required
+          underline
         />
         <TextField
           label="Monthly Salary (₹)"
@@ -524,47 +546,62 @@ export default function EmployeesTab({ departments, addOpen = false, setAddOpen,
           value={form.salary}
           onChange={v => setForm(f => ({ ...f, salary: v }))}
           placeholder="e.g. 40000"
+          underline
         />
         <TextField
           label="Hired / Joining Date"
           type="date"
           value={form.hiredOn}
           onChange={v => setForm(f => ({ ...f, hiredOn: v }))}
+          required
+          underline
         />
         <SelectField
           label="Status"
           value={form.status}
           onChange={v => setForm(f => ({ ...f, status: v as any }))}
           options={['Active', 'On Leave', 'Inactive']}
+          required
+          underline
         />
         <SelectField
           label="Gender"
           value={form.gender}
           onChange={v => setForm(f => ({ ...f, gender: v }))}
           options={['Female', 'Male', 'Other']}
+          required
+          underline
         />
         <TextField
           label="Date of Birth"
           type="date"
           value={form.dateOfBirth}
           onChange={v => setForm(f => ({ ...f, dateOfBirth: v }))}
+          required
+          underline
         />
         <TextField
           label="Address"
           value={form.address}
           onChange={v => setForm(f => ({ ...f, address: v }))}
           wide
+          required
+          underline
         />
         <TextField
           label="Emergency Contact"
           value={form.emergencyContact}
           onChange={v => setForm(f => ({ ...f, emergencyContact: v }))}
+          required
+          underline
         />
         <TextField
           label="Educational Qualification"
           value={form.degree}
           onChange={v => setForm(f => ({ ...f, degree: v }))}
           placeholder="e.g. B.Tech / MBA / MSW"
+          required
+          underline
         />
         <TextField
           label="Institution / University"
@@ -572,6 +609,8 @@ export default function EmployeesTab({ departments, addOpen = false, setAddOpen,
           onChange={v => setForm(f => ({ ...f, institution: v }))}
           placeholder="e.g. Pune University"
           wide
+          required
+          underline
         />
         <div className="border-t border-slate-200 pt-4">
           <h3 className="mb-3 text-sm font-extrabold text-slate-800">Personal and KYC Documents</h3>
@@ -585,7 +624,7 @@ export default function EmployeesTab({ departments, addOpen = false, setAddOpen,
                 type="file"
                 accept=".pdf,.jpg,.jpeg,.png,.webp"
                 multiple
-                className="form-input mt-1 !py-2 text-xs"
+                className="application-underline form-input mt-1 !py-2 text-xs"
                 disabled={uploadingDocuments.otherDocuments}
                 onChange={event => {
                   const files = Array.from(event.currentTarget.files ?? []);
@@ -611,11 +650,11 @@ export default function EmployeesTab({ departments, addOpen = false, setAddOpen,
         <div className="border-t border-slate-200 pt-4">
           <h3 className="mb-3 text-sm font-extrabold text-slate-800">Bank Details</h3>
           <div className="grid gap-3 sm:grid-cols-2">
-            <TextField label="Bank Account Holder Name" value={form.bankAccountHolderName} onChange={v => setForm(current => ({ ...current, bankAccountHolderName: v }))} />
-            <TextField label="Bank Account Number" value={form.bankAccountNumber} onChange={v => setForm(current => ({ ...current, bankAccountNumber: v }))} />
-            <TextField label="IFSC Code" value={form.ifscCode} onChange={v => setForm(current => ({ ...current, ifscCode: v.toUpperCase() }))} />
-            <TextField label="Bank Name" value={form.bankName} onChange={v => setForm(current => ({ ...current, bankName: v }))} />
-            <TextField label="Branch Details" value={form.branchDetails} onChange={v => setForm(current => ({ ...current, branchDetails: v }))} wide />
+            <TextField label="Bank Account Holder Name" value={form.bankAccountHolderName} onChange={v => setForm(current => ({ ...current, bankAccountHolderName: v }))} required underline />
+            <TextField label="Bank Account Number" value={form.bankAccountNumber} onChange={v => setForm(current => ({ ...current, bankAccountNumber: v }))} required underline />
+            <TextField label="IFSC Code" value={form.ifscCode} onChange={v => setForm(current => ({ ...current, ifscCode: v.toUpperCase() }))} required underline />
+            <TextField label="Bank Name" value={form.bankName} onChange={v => setForm(current => ({ ...current, bankName: v }))} required underline />
+            <TextField label="Branch Details" value={form.branchDetails} onChange={v => setForm(current => ({ ...current, branchDetails: v }))} wide required underline />
           </div>
         </div>
       </Modal>
@@ -663,6 +702,7 @@ export default function EmployeesTab({ departments, addOpen = false, setAddOpen,
           label="Phone Number"
           value={editForm.phone || ''}
           onChange={v => setEditForm((f: any) => ({ ...f, phone: v }))}
+          underline
         />
         <SelectField
           label="Employment Type"
@@ -732,16 +772,33 @@ export default function EmployeesTab({ departments, addOpen = false, setAddOpen,
             <SubTabs tabs={SUB_TABS} active={subTab} onChange={setSubTab} accent={ACCENT.hr} />
 
             {subTab === 'Personal Details' && (
-              <InfoGrid
-                items={[
+              (() => {
+                const used = staffLeaves
+                  .filter(leave => leave.staffId === selectedStaff.id && leave.status === 'Approved')
+                  .reduce((sum, leave) => {
+                    let count = 0;
+                    let cursor = new Date(`${leave.startsOn}T00:00:00`);
+                    const end = new Date(`${leave.endsOn}T00:00:00`);
+                    while (cursor <= end) {
+                      const iso = cursor.toISOString().slice(0, 10);
+                      const holidays = getIndianNationalHolidays(cursor.getFullYear()).map(item => item.date);
+                      if (cursor.getDay() !== 0 && !holidays.includes(iso)) count += 1;
+                      cursor = new Date(cursor.getTime() + 24 * 60 * 60 * 1000);
+                    }
+                    return sum + count;
+                  }, 0);
+                return <InfoGrid
+                  items={[
                   ['Full Name', selectedStaff.fullName],
                   ['Employee Code', selectedStaff.employeeCode],
                   ['Gender', selectedStaff.gender || '—'],
                   ['Date of Birth', selectedStaff.dateOfBirth || '—'],
                   ['Address', selectedStaff.address || '—'],
                   ['Emergency Contact', selectedStaff.emergencyContact || '—'],
-                ]}
-              />
+                  ['Total Leaves Taken', String(used)],
+                  ]}
+                />;
+              })()
             )}
 
             {subTab === 'Employment Info' && (

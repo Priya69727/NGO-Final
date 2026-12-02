@@ -99,8 +99,10 @@ export default function ApplicationsTab({ departments, mentors, onRefreshStats, 
   };
 
   const handleCreateApplication = async () => {
-    if (!form.fullName.trim() || !form.email.trim() || !form.areaOfInterest.trim()) {
-      setFormError('Full name, email, and area of interest are required.');
+    if (!form.fullName.trim() || !form.email.trim() || !form.phone.trim() || !form.college.trim() || !form.degree.trim() ||
+      !form.graduationYear.trim() || !form.areaOfInterest.trim() || !form.preferredDepartmentId || !form.durationWeeks.trim() ||
+      !form.skills.trim() || !form.resumeUrl || !form.notes.trim()) {
+      setFormError('All fields are required except no optional fields. Complete name, contact, education, department, duration, skills, resume, and notes.');
       return;
     }
     setSaving(true);
@@ -376,6 +378,7 @@ export default function ApplicationsTab({ departments, mentors, onRefreshStats, 
           onChange={v => setForm({ ...form, fullName: v })}
           placeholder="e.g. Priya Sharma"
           required
+          underline
         />
         <TextField
           label="Email Address"
@@ -384,29 +387,38 @@ export default function ApplicationsTab({ departments, mentors, onRefreshStats, 
           onChange={v => setForm({ ...form, email: v })}
           placeholder="priya@example.com"
           required
+          underline
         />
         <PhoneField
           label="Phone Number"
           value={form.phone}
           onChange={v => setForm({ ...form, phone: v })}
+          required
+          underline
         />
         <TextField
           label="College / University"
           value={form.college}
           onChange={v => setForm({ ...form, college: v })}
           placeholder="e.g. Pune University"
+          required
+          underline
         />
         <TextField
           label="Course / Degree"
           value={form.degree}
           onChange={v => setForm({ ...form, degree: v })}
           placeholder="e.g. B.Tech Computer Engineering"
+          required
+          underline
         />
         <TextField
           label="Graduation Year"
           type="number"
           value={form.graduationYear}
           onChange={v => setForm({ ...form, graduationYear: v })}
+          required
+          underline
         />
         <TextField
           label="Area of Interest"
@@ -414,24 +426,31 @@ export default function ApplicationsTab({ departments, mentors, onRefreshStats, 
           onChange={v => setForm({ ...form, areaOfInterest: v })}
           placeholder="e.g. Digital Marketing, Field Work, Coding"
           required
+          underline
         />
         <SelectField
           label="Preferred Department"
           value={form.preferredDepartmentId}
           onChange={v => setForm({ ...form, preferredDepartmentId: v })}
           options={departments.map(d => ({ label: d.name, value: d.id }))}
+          required
+          underline
         />
         <TextField
           label="Internship Duration (Weeks)"
           type="number"
           value={form.durationWeeks}
           onChange={v => setForm({ ...form, durationWeeks: v })}
+          required
+          underline
         />
         <TextField
           label="Key Skills (comma separated)"
           value={form.skills}
           onChange={v => setForm({ ...form, skills: v })}
           placeholder="e.g. Python, Content Writing, Research"
+          required
+          underline
         />
         <div className="col-span-1 sm:col-span-2">
           <label className="form-label">Resume Upload (PDF / DOC)</label>
@@ -443,7 +462,8 @@ export default function ApplicationsTab({ departments, mentors, onRefreshStats, 
                 const file = e.target.files?.[0];
                 if (file) void handleFileUpload(file);
               }}
-              className="text-xs text-slate-500 file:mr-3 file:py-1.5 file:px-3 file:rounded-md file:border-0 file:text-xs file:font-semibold file:bg-teal-50 file:text-teal-700 hover:file:bg-teal-100"
+              required={!form.resumeUrl}
+              className="application-underline text-xs text-slate-500 file:mr-3 file:py-1.5 file:px-3 file:rounded-md file:border-0 file:text-xs file:font-semibold file:bg-teal-50 file:text-teal-700 hover:file:bg-teal-100"
             />
             {uploadingResume && <span className="text-xs text-teal-600 animate-pulse">Uploading resume...</span>}
             {form.resumeUrl && (
@@ -459,6 +479,8 @@ export default function ApplicationsTab({ departments, mentors, onRefreshStats, 
             value={form.notes}
             onChange={v => setForm({ ...form, notes: v })}
             placeholder="Additional details regarding availability or background..."
+            required
+            underline
           />
         </div>
       </Modal>
@@ -491,7 +513,7 @@ export default function ApplicationsTab({ departments, mentors, onRefreshStats, 
           label="Assign Mentor (Staff Member)"
           value={mentorStaffId}
           onChange={setMentorStaffId}
-          options={mentors.map(m => ({ label: `${m.fullName} (${m.jobTitle || 'Staff'})`, value: m.id }))}
+          options={mentors.map(m => ({ label: `${m.employeeCode} - ${m.fullName}`, value: m.id }))}
         />
         <TextField
           label="Internship Start Date"

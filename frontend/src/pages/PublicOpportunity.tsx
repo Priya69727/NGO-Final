@@ -44,6 +44,10 @@ export default function PublicOpportunityPage() {
     if (!form.fullName.trim()) { setApplicationError('Enter your full name.'); return; }
     if (!form.email.trim()) { setApplicationError('Enter your email address.'); return; }
     if (!form.phone) { setApplicationError('Enter a valid phone number.'); return; }
+    if (opportunity?.opportunityType === 'Internship' && (!form.college.trim() || !form.degree.trim())) { setApplicationError('College / university and degree / course are required.'); return; }
+    if (opportunity?.opportunityType === 'Job' && (!form.degree.trim() || !form.experienceYears)) { setApplicationError('Qualification and years of experience are required.'); return; }
+    if (!form.skills.trim()) { setApplicationError('Enter at least one skill.'); return; }
+    if (!form.message.trim()) { setApplicationError(opportunity?.opportunityType === 'Volunteer' ? 'Tell us why you would like to volunteer.' : 'Enter a message.'); return; }
     setSaving(true);
     try {
       await peopleApi.applyToPublicOpportunity(slug, {
@@ -120,19 +124,19 @@ export default function PublicOpportunityPage() {
               <div className="mb-5"><p className="text-xs font-bold uppercase tracking-[0.15em] text-teal-800">Take the next step</p><h2 className="mt-2 text-2xl font-black text-slate-900">Apply now</h2><p className="mt-1 text-sm text-slate-500">Fields marked <span className="text-rose-600">*</span> are required.</p></div>
               {applicationError && <p role="alert" className="mb-4 rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700">{applicationError}</p>}
               <form className="flex flex-col gap-4" onSubmit={event => void submit(event)}>
-                <label className="text-xs font-semibold text-slate-700">Full name <span className="text-rose-600">*</span><input className="form-input mt-1" required minLength={2} maxLength={120} value={form.fullName} onChange={event => setForm(current => ({ ...current, fullName: event.target.value }))} autoComplete="name" /></label>
-                <label className="text-xs font-semibold text-slate-700">Email address <span className="text-rose-600">*</span><input className="form-input mt-1" required type="email" maxLength={254} value={form.email} onChange={event => setForm(current => ({ ...current, email: event.target.value }))} autoComplete="email" /></label>
-                <PhoneField label="Phone number" value={form.phone} required onChange={phone => setForm(current => ({ ...current, phone }))} />
+                <label className="text-xs font-semibold text-slate-700">Full name <span className="text-rose-600">*</span><input className="application-underline form-input mt-1" required minLength={2} maxLength={120} value={form.fullName} onChange={event => setForm(current => ({ ...current, fullName: event.target.value }))} autoComplete="name" /></label>
+                <label className="text-xs font-semibold text-slate-700">Email address <span className="text-rose-600">*</span><input className="application-underline form-input mt-1" required type="email" maxLength={254} value={form.email} onChange={event => setForm(current => ({ ...current, email: event.target.value }))} autoComplete="email" /></label>
+                <PhoneField label="Phone number" value={form.phone} required onChange={phone => setForm(current => ({ ...current, phone }))} underline />
                 {opportunity.opportunityType === 'Internship' && <>
-                  <label className="text-xs font-semibold text-slate-700">College / university<input className="form-input mt-1" maxLength={200} value={form.college} onChange={event => setForm(current => ({ ...current, college: event.target.value }))} /></label>
-                  <label className="text-xs font-semibold text-slate-700">Degree / course<input className="form-input mt-1" maxLength={200} value={form.degree} onChange={event => setForm(current => ({ ...current, degree: event.target.value }))} /></label>
+                  <label className="text-xs font-semibold text-slate-700">College / university <span className="text-rose-600">*</span><input className="application-underline form-input mt-1" required maxLength={200} value={form.college} onChange={event => setForm(current => ({ ...current, college: event.target.value }))} /></label>
+                  <label className="text-xs font-semibold text-slate-700">Degree / course <span className="text-rose-600">*</span><input className="application-underline form-input mt-1" required maxLength={200} value={form.degree} onChange={event => setForm(current => ({ ...current, degree: event.target.value }))} /></label>
                 </>}
                 {opportunity.opportunityType === 'Job' && <>
-                  <label className="text-xs font-semibold text-slate-700">Qualification<input className="form-input mt-1" maxLength={200} value={form.degree} onChange={event => setForm(current => ({ ...current, degree: event.target.value }))} /></label>
-                  <label className="text-xs font-semibold text-slate-700">Years of experience<input className="form-input mt-1" type="number" min="0" max="80" step="0.5" value={form.experienceYears} onChange={event => setForm(current => ({ ...current, experienceYears: event.target.value }))} /></label>
+                  <label className="text-xs font-semibold text-slate-700">Qualification <span className="text-rose-600">*</span><input className="application-underline form-input mt-1" required maxLength={200} value={form.degree} onChange={event => setForm(current => ({ ...current, degree: event.target.value }))} /></label>
+                  <label className="text-xs font-semibold text-slate-700">Years of experience <span className="text-rose-600">*</span><input className="application-underline form-input mt-1" required type="number" min="0" max="80" step="0.5" value={form.experienceYears} onChange={event => setForm(current => ({ ...current, experienceYears: event.target.value }))} /></label>
                 </>}
-                <label className="text-xs font-semibold text-slate-700">Skills, comma separated<input className="form-input mt-1" maxLength={1000} value={form.skills} onChange={event => setForm(current => ({ ...current, skills: event.target.value }))} placeholder="e.g. outreach, research, communications" /></label>
-                <label className="text-xs font-semibold text-slate-700">{opportunity.opportunityType === 'Volunteer' ? 'Why would you like to volunteer?' : 'Message'}<textarea className="form-input mt-1 min-h-24" maxLength={5000} value={form.message} onChange={event => setForm(current => ({ ...current, message: event.target.value }))} /></label>
+                <label className="text-xs font-semibold text-slate-700">Skills, comma separated <span className="text-rose-600">*</span><input className="application-underline form-input mt-1" required maxLength={1000} value={form.skills} onChange={event => setForm(current => ({ ...current, skills: event.target.value }))} placeholder="e.g. outreach, research, communications" /></label>
+                <label className="text-xs font-semibold text-slate-700">{opportunity.opportunityType === 'Volunteer' ? 'Why would you like to volunteer?' : 'Message'} <span className="text-rose-600">*</span><textarea className="application-underline form-input mt-1 min-h-24" required maxLength={5000} value={form.message} onChange={event => setForm(current => ({ ...current, message: event.target.value }))} /></label>
                 <button className="btn-primary mt-1 inline-flex items-center justify-center gap-2 !py-3" type="submit" disabled={saving}>{saving ? 'Submitting…' : 'Submit application'} {!saving && <ArrowUpRight size={16} />}</button>
               </form>
             </>

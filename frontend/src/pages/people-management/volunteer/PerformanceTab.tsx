@@ -27,7 +27,7 @@ export default function PerformanceTab({ volunteers, onFeedback, onRate }: { vol
       <div className="card"><div className="card-header"><h2 className="card-title">Feedback & Performance History</h2></div>
         <div className="card-body grid grid-cols-1 lg:grid-cols-2 gap-6">
           <form className="flex flex-col gap-3" onSubmit={e => { e.preventDefault(); if (text.trim()) { onFeedback(selId, text.trim()); setText(''); } }}>
-            <SelectField label="Volunteer" value={selId} onChange={setSelId} options={volunteers.map(v => v.id)} />
+            <SelectField label="Volunteer" value={selId} onChange={setSelId} options={volunteers.map(v => ({ label: `${v.id.replace('-', '')} - ${v.name}`, value: v.id }))} />
             <TextAreaField label="Add feedback" value={text} onChange={setText} />
             <button className="btn-primary w-fit" type="submit">Save feedback</button></form>
           <div className="flex flex-col gap-2"><div className="text-xs font-semibold text-slate-500">{sel?.name}</div>

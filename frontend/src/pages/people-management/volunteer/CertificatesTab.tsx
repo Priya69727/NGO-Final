@@ -58,7 +58,7 @@ export default function CertificatesTab({ volunteers, items, onAdd }: Props) {
         }}>
           <div className="card-header"><h2 className="card-title">Generate Certificate / Recognition</h2></div>
           <div className="card-body grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <SelectField label="Volunteer" value={id} onChange={setId} options={volunteers.map(v => v.id)} />
+            <SelectField label="Volunteer" value={id} onChange={setId} options={volunteers.map(v => ({ label: `${v.id.replace('-', '')} - ${v.name}`, value: v.id }))} />
             <SelectField label="Type" value={kind} onChange={v => setKind(v as Recognition['kind'])} options={['Certificate', 'Award', 'Recognition']} />
             <TextField label="Title" value={title} onChange={setTitle} wide placeholder="e.g. 100 Hours Milestone" />
             <button className="btn-primary w-fit" type="submit" disabled={!sel}>Generate & print</button></div></form>

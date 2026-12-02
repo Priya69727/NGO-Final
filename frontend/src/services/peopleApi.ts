@@ -180,6 +180,13 @@ export interface StaffPayrollRecord {
   paymentDate?: string | null;
   paymentMethod: string;
   transactionReference?: string | null;
+  monthlySalary?: number;
+  totalWorkingDays?: number;
+  totalPresentDays?: number;
+  approvedLeaveDays?: number;
+  unauthorizedAbsentDays?: number;
+  perDaySalary?: number;
+  totalSalaryDeduction?: number;
   notes?: string;
   createdAt?: string;
   updatedAt?: string;
@@ -476,6 +483,23 @@ export const peopleApi = {
   getStaffPayroll: (params: Record<string, any> = {}) => apiList<StaffPayrollRecord>('staff-payroll', { limit: 200, ...params }),
   createStaffPayroll: (data: Partial<StaffPayrollRecord>) => apiCreate<StaffPayrollRecord>('staff-payroll', data),
   updateStaffPayroll: (id: string, data: Partial<StaffPayrollRecord>) => apiUpdate<StaffPayrollRecord>('staff-payroll', id, data),
+  getPayrollDeductionSummary: (staffId: string, period: string) =>
+    apiRequest<{
+      employeeId: string;
+      employeeName: string;
+      monthlySalary: number;
+      totalWorkingDays: number;
+      totalPresentDays: number;
+      approvedLeaveDays: number;
+      unauthorizedAbsentDays: number;
+      perDaySalary: number;
+      totalSalaryDeduction: number;
+      finalNetSalary: number;
+      calculation: string;
+      allocatedLeaves: number;
+      leavesUsed: number;
+      remainingLeaves: number;
+    }>(`/people/hr/payroll-deduction-summary?staffId=${encodeURIComponent(staffId)}&period=${encodeURIComponent(period)}`),
 
   // Intern Applications
   getInternApplications: (params: Record<string, any> = {}) => apiList<InternApplication>('intern-applications', { limit: 200, ...params }),
@@ -498,6 +522,8 @@ export const peopleApi = {
   createInternTask: (data: Partial<InternTask>) => apiCreate<InternTask>('intern-tasks', data),
   updateInternTask: (id: string, data: Partial<InternTask>) => apiUpdate<InternTask>('intern-tasks', id, data),
   deleteInternTask: (id: string) => apiDelete('intern-tasks', id),
+  archiveInternTaskHistory: () => apiRequest<{ archived: number; reports: string[] }>('/people/intern/task-history/archive', { method: 'POST' }),
+  getInternTaskHistory: (id: string) => apiRequest<{ items: Array<Record<string, string | null>> }>(`/people/intern/task-history/${encodeURIComponent(id)}`),
 
   // Intern Attendance, Feedback, Certificates
   getInternAttendance: (params: Record<string, any> = {}) => apiList<InternAttendanceRecord>('intern-attendance', { limit: 200, ...params }),

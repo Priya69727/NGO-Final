@@ -15,6 +15,10 @@ const TASK_STATUSES: InternTask['status'][] = [
   'Completed',
   'On Hold',
 ];
+const STATUS_LABELS: Record<string, string> = {
+  'On Hold': 'Work History',
+};
+const statusLabel = (status: string) => STATUS_LABELS[status] ?? status;
 
 export default function WorkTab({ interns, onRefreshStats }: Props) {
   const [tasks, setTasks] = useState<InternTask[]>([]);
@@ -45,6 +49,7 @@ export default function WorkTab({ interns, onRefreshStats }: Props) {
     setLoading(true);
     setError(null);
     try {
+      await peopleApi.archiveInternTaskHistory().catch(() => undefined);
       const res = await peopleApi.getInternTasks({ limit: 100 });
       setTasks(res.items);
     } catch (err: any) {
@@ -173,7 +178,7 @@ export default function WorkTab({ interns, onRefreshStats }: Props) {
             onChange={setSelectedInternId}
             options={[
               { label: 'All Interns', value: 'All' },
-              ...interns.map(i => ({ label: `${i.fullName || i.internCode} (${i.internCode})`, value: i.id })),
+              ...interns.map(i => ({ label: `${i.internCode || 'INT'} - ${i.fullName || 'Intern'}`, value: i.id })),
             ]}
           />
         </div>
@@ -214,10 +219,12 @@ export default function WorkTab({ interns, onRefreshStats }: Props) {
               <section
                 key={status}
                 className="rounded-xl bg-slate-100/70 dark:bg-slate-800/50 p-3 flex flex-col gap-2.5 min-h-[300px]"
-                aria-label={status}
+                aria-label={statusLabel(status)}
               >
                 <div className="flex items-center justify-between px-1">
-                  <StatusBadge status={status} />
+                  {status === 'On Hold'
+                    ? <span className="badge badge-yellow">Work History</span>
+                    : <StatusBadge status={status} />}
                   <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
                     {colTasks.length}
                   </span>
@@ -294,7 +301,7 @@ export default function WorkTab({ interns, onRefreshStats }: Props) {
                           <button
                             onClick={() => handleAdvanceStatus(task, TASK_STATUSES[colIdx + 1])}
                             className="p-1 text-teal-600 hover:text-teal-800 rounded hover:bg-teal-50 dark:hover:bg-teal-950/40 flex items-center gap-0.5 text-[11px] font-semibold"
-                            title={`Move to ${TASK_STATUSES[colIdx + 1]}`}
+                            title={`Move to ${statusLabel(TASK_STATUSES[colIdx + 1])}`}
                           >
                             <span>Next</span>
                             <ArrowRight size={13} />
@@ -328,7 +335,7 @@ export default function WorkTab({ interns, onRefreshStats }: Props) {
           label="Select Intern"
           value={targetInternId}
           onChange={setTargetInternId}
-          options={interns.map(i => ({ label: `${i.fullName || i.internCode || 'Intern'} (${i.internCode || 'No code'})`, value: i.id }))}
+          options={interns.map(i => ({ label: `${i.internCode || 'INT'} - ${i.fullName || 'Intern'}`, value: i.id }))}
           required
         />
         <SelectField

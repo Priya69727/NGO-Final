@@ -407,6 +407,7 @@ def test_hr_recruitment_and_employee_conversion(client, db_session_factory):
             "qualification": "MSW",
             "experienceYears": 3,
             "status": "Selected",
+            "resumeUrl": "/uploads/aarav-resume.pdf",
         },
     )
     assert app_resp.status_code == 201
@@ -447,6 +448,7 @@ def test_intern_and_volunteer_workflows(client, db_session_factory):
             "college": "Pune University",
             "degree": "B.Tech IT",
             "status": "Shortlisted",
+            "resumeUrl": "/uploads/meera-resume.pdf",
         },
     )
     assert intern_app_resp.status_code == 201
@@ -457,6 +459,7 @@ def test_intern_and_volunteer_workflows(client, db_session_factory):
             "fullName": "Meera Patel",
             "email": "MEERA@UNIVERSITY.EDU",
             "areaOfInterest": "Education Tech",
+            "resumeUrl": "/uploads/meera-resume.pdf",
         },
     )
     assert duplicate_intern_app.status_code == 409

@@ -1,14 +1,15 @@
+import csv
 import logging
 import os
 import re
 import uuid
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import FileResponse
-from sqlalchemy import func, select, Table, MetaData, insert, update, or_, and_, desc
+from sqlalchemy import func, select, Table, MetaData, insert, update, or_, and_, desc, delete, text
 
 from app.api.records import build_resource_router, _table, _serialize, _record_audit, _require_role, _convert_value, READ_ROLES
 from app.dependencies import CurrentUser, DbSession
@@ -191,6 +192,138 @@ def get_hr_dashboard(user: CurrentUser, db: DbSession):
         "totalApplicants": total_applicants,
         "attendanceSummary": attendance_summary,
         "departmentDistribution": dept_distribution,
+    }
+
+
+def _national_holidays(year: int) -> set[date]:
+    holidays = {
+        date(year, 1, 26),
+        date(year, 8, 15),
+        date(year, 10, 2),
+        date(year, 12, 25),
+    }
+    festival_dates = {
+        2025: [(1, 14), (2, 26), (3, 14), (3, 31), (4, 10), (4, 18), (5, 12), (6, 7), (7, 6), (8, 16), (8, 27), (9, 30), (10, 20), (11, 5)],
+        2026: [(1, 14), (2, 15), (3, 4), (3, 20), (3, 26), (3, 31), (4, 3), (5, 1), (5, 27), (6, 26), (9, 4), (9, 14), (10, 20), (11, 8), (11, 24)],
+        2027: [(1, 15), (3, 6), (3, 22), (3, 10), (4, 15), (4, 19), (3, 26), (5, 20), (5, 17), (6, 16), (8, 25), (9, 4), (10, 9), (10, 29), (11, 14)],
+    }
+    holidays.update(date(year, month, day) for month, day in festival_dates.get(year, []))
+    return holidays
+
+
+@router.get("/people/hr/payroll-deduction-summary", tags=["people management"])
+def get_payroll_deduction_summary(
+    staff_id: str = Query(alias="staffId"),
+    period: str = Query(default="", alias="period"),
+    user: CurrentUser = None,
+    db: DbSession = None,
+):
+    _require_role(user, {"Admin", "Project Manager", "Staff"})
+    try:
+        year, month = (int(part) for part in period.split("-", 1))
+        month_start = date(year, month, 1)
+    except (ValueError, TypeError):
+        raise HTTPException(status_code=422, detail="Enter a valid payroll period in YYYY-MM format.")
+    month_end = (month_start.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)
+
+    staff_t = _table(db, "staff")
+    staff_key = _convert_value(staff_t.c.id, staff_id)
+    employee = db.execute(select(staff_t).where(staff_t.c.id == staff_key)).mappings().first()
+    if not employee:
+        raise HTTPException(status_code=404, detail="Employee not found.")
+
+    hired_on = employee.get("hired_on")
+    if isinstance(hired_on, str):
+        hired_on = date.fromisoformat(hired_on[:10])
+    applicable_start = max(month_start, hired_on) if hired_on else month_start
+    if applicable_start > month_end:
+        applicable_start = month_end + timedelta(days=1)
+
+    national_holidays = _national_holidays(year)
+    att_t = _table(db, "staff-attendance")
+    attendance = db.execute(
+        select(att_t)
+        .where(att_t.c.staff_id == staff_key)
+        .where(att_t.c.attendance_date >= applicable_start)
+        .where(att_t.c.attendance_date <= month_end)
+    ).mappings().all()
+    attendance_by_date = {row["attendance_date"]: row["status"] for row in attendance}
+
+    working_dates: list[date] = []
+    current = applicable_start
+    while current <= month_end:
+        if current.weekday() != 6 and current not in national_holidays and attendance_by_date.get(current) != "Holiday":
+            working_dates.append(current)
+        current += timedelta(days=1)
+
+    leave_t = _table(db, "staff-leave-applications")
+    approved_leaves = db.execute(
+        select(leave_t)
+        .where(leave_t.c.staff_id == staff_key)
+        .where(leave_t.c.status == "Approved")
+        .where(leave_t.c.starts_on <= month_end)
+        .where(leave_t.c.ends_on >= applicable_start)
+    ).mappings().all()
+
+    approved_leave_dates: set[date] = set()
+    for leave in approved_leaves:
+        start = leave["starts_on"] if hasattr(leave["starts_on"], "isoformat") else date.fromisoformat(str(leave["starts_on"])[:10])
+        end = leave["ends_on"] if hasattr(leave["ends_on"], "isoformat") else date.fromisoformat(str(leave["ends_on"])[:10])
+        day = max(start, applicable_start)
+        while day <= min(end, month_end):
+            if day in working_dates:
+                approved_leave_dates.add(day)
+            day += timedelta(days=1)
+
+    present_statuses = {"Present", "Late", "Half Day"}
+    present_dates = {
+        day for day, status in attendance_by_date.items()
+        if day in working_dates and status in present_statuses
+    }
+    absent_dates = {
+        day for day, status in attendance_by_date.items()
+        if day in working_dates and status in {"Absent", "Leave"}
+        and day not in approved_leave_dates
+    }
+    unauthorized_absent_dates = absent_dates
+    working_day_count = len(working_dates)
+    monthly_salary = float(employee.get("salary") or 0)
+    per_day_salary = monthly_salary / working_day_count if working_day_count else 0
+    total_deduction = round(per_day_salary * (len(approved_leave_dates) + len(unauthorized_absent_dates)), 2)
+    final_salary = round(monthly_salary - total_deduction, 2)
+
+    year_start = date(year, 1, 1)
+    year_leave_rows = db.execute(
+        select(leave_t)
+        .where(leave_t.c.staff_id == staff_key)
+        .where(leave_t.c.status == "Approved")
+        .where(leave_t.c.starts_on <= month_end)
+        .where(leave_t.c.ends_on >= year_start)
+    ).mappings().all()
+    used_leave_dates: set[date] = set()
+    for leave in year_leave_rows:
+        start = leave["starts_on"] if hasattr(leave["starts_on"], "isoformat") else date.fromisoformat(str(leave["starts_on"])[:10])
+        end = leave["ends_on"] if hasattr(leave["ends_on"], "isoformat") else date.fromisoformat(str(leave["ends_on"])[:10])
+        day = max(start, year_start)
+        while day <= min(end, month_end):
+            if day.weekday() != 6 and day not in national_holidays:
+                used_leave_dates.add(day)
+            day += timedelta(days=1)
+    leaves_used = len(used_leave_dates)
+
+    return {
+        "employeeId": str(employee["employee_code"]),
+        "employeeName": employee["full_name"],
+        "monthlySalary": round(monthly_salary, 2),
+        "totalWorkingDays": working_day_count,
+        "totalPresentDays": len(present_dates),
+        "approvedLeaveDays": len(approved_leave_dates),
+        "unauthorizedAbsentDays": len(unauthorized_absent_dates),
+        "perDaySalary": round(per_day_salary, 2),
+        "totalSalaryDeduction": total_deduction,
+        "finalNetSalary": final_salary,
+        "calculation": f"₹{monthly_salary:,.2f} / {working_day_count} working days × ({len(approved_leave_dates)} approved leave + {len(unauthorized_absent_dates)} unauthorized absent) = ₹{total_deduction:,.2f}",
+        "leavesUsed": leaves_used,
     }
 
 
@@ -469,6 +602,80 @@ def select_intern_applicant(payload: dict[str, Any], user: CurrentUser, db: DbSe
         db.rollback()
         logger.exception("Failed to select intern applicant")
         raise HTTPException(status_code=409, detail=f"Failed to create intern profile: {str(error)}")
+
+
+# Intern task history and monthly reports
+@router.post("/people/intern/task-history/archive", tags=["people management"])
+def archive_intern_task_history(user: CurrentUser, db: DbSession):
+    _require_role(user, {"Admin", "Project Manager", "Staff"})
+    now = datetime.now(timezone.utc)
+    month_start = datetime(now.year, now.month, 1, tzinfo=timezone.utc)
+    rows = db.execute(text(
+        """
+        SELECT h.task_id, h.field_name, h.old_value, h.new_value, h.created_at,
+               COALESCE(u.full_name, 'System') AS actor_name
+        FROM intern_task_history h
+        LEFT JOIN users u ON u.id = h.actor_id
+        WHERE h.created_at < :month_start
+        ORDER BY h.created_at
+        """
+    ), {"month_start": month_start}).mappings().all()
+    if not rows:
+        return {"archived": 0, "reports": []}
+
+    report_dir = Path(__file__).resolve().parents[2] / "uploads"
+    report_dir.mkdir(parents=True, exist_ok=True)
+    grouped: dict[str, list[Any]] = {}
+    for row in rows:
+        created = row["created_at"]
+        month_key = created.strftime("%Y-%m") if hasattr(created, "strftime") else str(created)[:7]
+        grouped.setdefault(month_key, []).append(row)
+
+    reports = []
+    for month_key, month_rows in grouped.items():
+        report_path = report_dir / f"intern-task-history-{month_key}.csv"
+        with report_path.open("w", encoding="utf-8", newline="") as report:
+            writer = csv.writer(report)
+            writer.writerow(["Task ID", "Actor", "Field", "Old Value", "New Value", "Recorded At"])
+            for row in month_rows:
+                writer.writerow([
+                    str(row["task_id"]),
+                    row["actor_name"],
+                    row["field_name"],
+                    row["old_value"] or "",
+                    row["new_value"] or "",
+                    row["created_at"].isoformat() if hasattr(row["created_at"], "isoformat") else str(row["created_at"]),
+                ])
+
+        year, month = (int(part) for part in month_key.split("-", 1))
+        report_month_start = datetime(year, month, 1, tzinfo=timezone.utc)
+        next_month = datetime(year + 1, 1, 1, tzinfo=timezone.utc) if month == 12 else datetime(year, month + 1, 1, tzinfo=timezone.utc)
+        db.execute(text(
+            """
+            DELETE FROM intern_task_history
+            WHERE created_at >= :month_start AND created_at < :next_month
+            """
+        ), {"month_start": report_month_start, "next_month": next_month})
+        reports.append(str(report_path))
+
+    db.commit()
+    return {"archived": sum(len(items) for items in grouped.values()), "reports": reports}
+
+
+@router.get("/people/intern/task-history/{task_id}", tags=["people management"])
+def get_intern_task_history(task_id: str, user: CurrentUser, db: DbSession):
+    _require_role(user, {"Admin", "Project Manager", "Staff"})
+    rows = db.execute(text(
+        """
+        SELECT h.id, h.field_name, h.old_value, h.new_value, h.created_at,
+               COALESCE(u.full_name, 'System') AS actor_name
+        FROM intern_task_history h
+        LEFT JOIN users u ON u.id = h.actor_id
+        WHERE h.task_id = CAST(:task_id AS uuid)
+        ORDER BY h.created_at DESC
+        """
+    ), {"task_id": task_id}).mappings().all()
+    return {"items": [dict(row) for row in rows]}
 
 
 # -------------------------------------------------------------------------

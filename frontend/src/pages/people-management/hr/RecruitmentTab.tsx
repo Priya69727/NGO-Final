@@ -434,7 +434,8 @@ export default function RecruitmentTab({ departments, requirements, activeRequir
             type="file"
             accept=".pdf,.docx,.doc"
             onChange={handleFileUpload}
-            className="text-xs text-slate-500 file:mr-3 file:py-1.5 file:px-3 file:rounded-md file:border-0 file:text-xs file:font-semibold file:bg-teal-50 file:text-teal-700 hover:file:bg-teal-100"
+            required={!form.resumeUrl}
+            className="application-underline text-xs text-slate-500 file:mr-3 file:py-1.5 file:px-3 file:rounded-md file:border-0 file:text-xs file:font-semibold file:bg-teal-50 file:text-teal-700 hover:file:bg-teal-100"
           />
           {uploading && <span className="text-xs text-teal-600">Uploading resume to server...</span>}
           {form.resumeUrl && <span className="text-xs text-emerald-600 font-semibold">Resume uploaded successfully!</span>}

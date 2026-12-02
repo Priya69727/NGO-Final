@@ -366,7 +366,7 @@ export default function FeedbackTab({ interns, onRefreshStats }: Props) {
           label="Intern"
           value={attInternId}
           onChange={setAttInternId}
-          options={interns.map(i => ({ label: `${i.fullName || i.internCode} (${i.internCode})`, value: i.id }))}
+          options={interns.map(i => ({ label: `${i.internCode || 'INT'} - ${i.fullName || 'Intern'}`, value: i.id }))}
           required
         />
         <TextField
@@ -410,7 +410,7 @@ export default function FeedbackTab({ interns, onRefreshStats }: Props) {
           label="Intern"
           value={fbInternId}
           onChange={setFbInternId}
-          options={interns.map(i => ({ label: `${i.fullName || i.internCode} (${i.internCode})`, value: i.id }))}
+          options={interns.map(i => ({ label: `${i.internCode || 'INT'} - ${i.fullName || 'Intern'}`, value: i.id }))}
           required
         />
         <TextField
