@@ -5,9 +5,11 @@ import re
 import uuid
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile, status
+from pydantic import BaseModel, ConfigDict, Field
 from fastapi.responses import FileResponse
 from sqlalchemy import func, select, Table, MetaData, insert, update, or_, and_, desc, delete, text
 
@@ -15,6 +17,35 @@ from app.api.records import build_resource_router, _table, _serialize, _record_a
 from app.dependencies import CurrentUser, DbSession
 
 logger = logging.getLogger(__name__)
+
+ATTENDANCE_TIMEZONE = ZoneInfo("Asia/Kolkata")
+PEOPLE_READ_ROLES = READ_ROLES | {"HR"}
+HR_ROLES = {"Admin", "Project Manager", "Staff", "HR"}
+
+
+class SelfAttendanceCheckIn(BaseModel):
+    latitude: float | None = Field(default=None, ge=-90, le=90)
+    longitude: float | None = Field(default=None, ge=-180, le=180)
+    mode: Literal["Office", "Field Visit"] = "Office"
+    client_organization: str = Field(default="", max_length=200, alias="clientOrganization")
+    visit_purpose: str = Field(default="", max_length=500, alias="visitPurpose")
+    visit_photo_url: str | None = Field(default=None, max_length=500, alias="visitPhotoUrl")
+    daily_report: str = Field(default="", max_length=4000, alias="dailyReport")
+    model_config = ConfigDict(populate_by_name=True)
+
+
+class SelfAttendanceCheckOut(BaseModel):
+    latitude: float | None = Field(default=None, ge=-90, le=90)
+    longitude: float | None = Field(default=None, ge=-180, le=180)
+    model_config = ConfigDict(populate_by_name=True)
+
+
+class SelfLeaveApplication(BaseModel):
+    leave_type: str = Field(alias="leaveType", min_length=1, max_length=100)
+    starts_on: date = Field(alias="startsOn")
+    ends_on: date = Field(alias="endsOn")
+    reason: str = Field(min_length=1, max_length=4000)
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
 
 def _parse_iso_date(value: Any, label: str) -> date | None:
@@ -33,6 +64,7 @@ router = build_resource_router(
         "staff",
         "staff-attendance",
         "staff-leave-applications",
+        "intern-leave-applications",
         "staff-performance-reviews",
         "staff-payroll",
         "hr-requirements",
@@ -126,10 +158,11 @@ async def get_uploaded_file(filename: str, user: CurrentUser):
 # -------------------------------------------------------------------------
 @router.get("/people/hr/dashboard", tags=["people management"])
 def get_hr_dashboard(user: CurrentUser, db: DbSession):
-    _require_role(user, READ_ROLES)
+    _require_role(user, PEOPLE_READ_ROLES)
     staff_t = _table(db, "staff")
     req_t = _table(db, "hr-requirements")
     leaves_t = _table(db, "staff-leave-applications")
+    intern_leaves_t = _table(db, "intern-leave-applications")
     att_t = _table(db, "staff-attendance")
     dept_t = _table(db, "departments")
     applicant_t = _table(db, "hr-applicants")
@@ -144,9 +177,13 @@ def get_hr_dashboard(user: CurrentUser, db: DbSession):
         )
     ) or 0
 
-    pending_leaves = db.scalar(
+    pending_staff_leaves = db.scalar(
         select(func.count()).select_from(leaves_t).where(leaves_t.c.status == "Pending")
     ) or 0
+    pending_intern_leaves = db.scalar(
+        select(func.count()).select_from(intern_leaves_t).where(intern_leaves_t.c.status == "Pending")
+    ) or 0
+    pending_leaves = pending_staff_leaves + pending_intern_leaves
 
     total_applicants = db.scalar(select(func.count()).select_from(applicant_t)) or 0
 
@@ -218,7 +255,7 @@ def get_payroll_deduction_summary(
     user: CurrentUser = None,
     db: DbSession = None,
 ):
-    _require_role(user, {"Admin", "Project Manager", "Staff"})
+    _require_role(user, HR_ROLES)
     try:
         year, month = (int(part) for part in period.split("-", 1))
         month_start = date(year, month, 1)
@@ -280,6 +317,10 @@ def get_payroll_deduction_summary(
         day for day, status in attendance_by_date.items()
         if day in working_dates and status in present_statuses
     }
+    half_day_dates = {
+        day for day, attendance_status in attendance_by_date.items()
+        if day in working_dates and attendance_status == "Half Day"
+    }
     absent_dates = {
         day for day, status in attendance_by_date.items()
         if day in working_dates and status in {"Absent", "Leave"}
@@ -289,7 +330,12 @@ def get_payroll_deduction_summary(
     working_day_count = len(working_dates)
     monthly_salary = float(employee.get("salary") or 0)
     per_day_salary = monthly_salary / working_day_count if working_day_count else 0
-    total_deduction = round(per_day_salary * (len(approved_leave_dates) + len(unauthorized_absent_dates)), 2)
+    half_day_deduction = round(per_day_salary * len(half_day_dates) * 0.5, 2)
+    total_deduction = round(
+        per_day_salary * (len(approved_leave_dates) + len(unauthorized_absent_dates))
+        + half_day_deduction,
+        2,
+    )
     final_salary = round(monthly_salary - total_deduction, 2)
 
     year_start = date(year, 1, 1)
@@ -319,11 +365,480 @@ def get_payroll_deduction_summary(
         "totalPresentDays": len(present_dates),
         "approvedLeaveDays": len(approved_leave_dates),
         "unauthorizedAbsentDays": len(unauthorized_absent_dates),
+        "halfDayCount": len(half_day_dates),
+        "halfDayDeduction": half_day_deduction,
         "perDaySalary": round(per_day_salary, 2),
         "totalSalaryDeduction": total_deduction,
         "finalNetSalary": final_salary,
-        "calculation": f"₹{monthly_salary:,.2f} / {working_day_count} working days × ({len(approved_leave_dates)} approved leave + {len(unauthorized_absent_dates)} unauthorized absent) = ₹{total_deduction:,.2f}",
+        "calculation": (
+            f"₹{monthly_salary:,.2f} / {working_day_count} working days × "
+            f"({len(approved_leave_dates)} approved leave + "
+            f"{len(unauthorized_absent_dates)} unauthorized absent + "
+            f"{len(half_day_dates) / 2:g} half-day equivalent) = ₹{total_deduction:,.2f}"
+        ),
         "leavesUsed": leaves_used,
+    }
+
+
+def _resolve_attendance_profile(user: CurrentUser, db: DbSession):
+    _require_role(user, PEOPLE_READ_ROLES | {"Employee", "Intern"})
+    staff_t = _table(db, "staff")
+    staff = None
+    if user.role != "Intern" and "user_id" in staff_t.c:
+        staff = db.execute(
+            select(staff_t).where(
+                staff_t.c.user_id == _convert_value(staff_t.c.user_id, str(user.id))
+            )
+        ).mappings().first()
+    if staff:
+        return "Employee", staff_t, staff, "staff-attendance", "staff_id"
+
+    intern_t = _table(db, "intern-profiles")
+    intern = None
+    if user.role != "Employee" and "user_id" in intern_t.c:
+        intern = db.execute(
+            select(intern_t).where(
+                intern_t.c.user_id == _convert_value(intern_t.c.user_id, str(user.id))
+            )
+        ).mappings().first()
+    if intern:
+        return "Intern", intern_t, intern, "intern-attendance", "intern_id"
+    raise HTTPException(
+        status_code=status.HTTP_404_NOT_FOUND,
+        detail="No employee or intern profile is linked to this account. Ask HR to link your account to your profile.",
+    )
+
+
+def _require_self_leave_role(user: CurrentUser) -> None:
+    if user.role not in {"Employee", "Intern"}:
+        raise HTTPException(status_code=403, detail="Only employees and interns can submit leave applications.")
+
+
+@router.get("/people/my-leave-applications", tags=["people management"])
+def get_my_leave_applications(user: CurrentUser, db: DbSession):
+    _require_self_leave_role(user)
+    person_type, _, profile, _, _ = _resolve_attendance_profile(user, db)
+    resource = "staff-leave-applications" if person_type == "Employee" else "intern-leave-applications"
+    person_key = "staff_id" if person_type == "Employee" else "intern_id"
+    leave_table = _table(db, resource)
+    rows = db.execute(
+        select(leave_table)
+        .where(leave_table.c[person_key] == _convert_value(leave_table.c[person_key], profile["id"]))
+        .order_by(leave_table.c.created_at.desc(), leave_table.c.id.desc())
+    ).mappings().all()
+    return {"items": [_serialize(row) for row in rows], "total": len(rows)}
+
+
+@router.post("/people/my-leave-applications", tags=["people management"])
+def submit_my_leave_application(payload: SelfLeaveApplication, user: CurrentUser, db: DbSession):
+    _require_self_leave_role(user)
+    person_type, _, profile, _, _ = _resolve_attendance_profile(user, db)
+
+    starts_on = payload.starts_on
+    ends_on = payload.ends_on
+    reason = payload.reason.strip()
+    leave_type = payload.leave_type.strip()
+    if not reason or not leave_type:
+        raise HTTPException(status_code=422, detail="Leave type and reason are required.")
+    if ends_on < starts_on:
+        raise HTTPException(status_code=422, detail="Leave end date cannot be earlier than its start date.")
+    if (ends_on - starts_on).days > 365:
+        raise HTTPException(status_code=422, detail="A leave request cannot exceed 366 calendar days.")
+
+    working_days = sum(
+        _attendance_day_status(day) is None
+        for day in (starts_on + timedelta(days=offset) for offset in range((ends_on - starts_on).days + 1))
+    )
+    if working_days == 0:
+        raise HTTPException(status_code=422, detail="Leave dates must include at least one working day.")
+
+    person_key = "staff_id" if person_type == "Employee" else "intern_id"
+    resource = "staff-leave-applications" if person_type == "Employee" else "intern-leave-applications"
+    leave_table = _table(db, resource)
+    profile_id = _convert_value(leave_table.c[person_key], profile["id"])
+    overlaps = db.scalar(
+        select(leave_table.c.id)
+        .where(leave_table.c[person_key] == profile_id)
+        .where(leave_table.c.status.in_(["Pending", "Approved"]))
+        .where(leave_table.c.starts_on <= _convert_value(leave_table.c.starts_on, ends_on.isoformat()))
+        .where(leave_table.c.ends_on >= _convert_value(leave_table.c.ends_on, starts_on.isoformat()))
+        .limit(1)
+    )
+    if overlaps is not None:
+        raise HTTPException(
+            status_code=409,
+            detail="This leave request overlaps an existing pending or approved request.",
+        )
+
+    row = db.execute(
+        insert(leave_table)
+        .values(
+            **{
+                person_key: profile_id,
+                "leave_type": leave_type,
+                "starts_on": _convert_value(leave_table.c.starts_on, starts_on.isoformat()),
+                "ends_on": _convert_value(leave_table.c.ends_on, ends_on.isoformat()),
+                "reason": reason,
+                "status": "Pending",
+                "days_count": working_days,
+                "decision_notes": "",
+            }
+        )
+        .returning(*leave_table.columns)
+    ).mappings().one()
+    row_data = dict(row)
+    _record_audit(db, user, "create", resource, str(row_data["id"]), {"fields": [person_key, "leave_type", "starts_on", "ends_on", "reason"]})
+    db.commit()
+    return _serialize(row_data)
+
+
+@router.get("/people/my-profile", tags=["people management"])
+def get_my_people_profile(user: CurrentUser, db: DbSession):
+    person_type, _, profile, _, _ = _resolve_attendance_profile(user, db)
+    department_name = None
+    department_id = profile.get("department_id")
+    if department_id:
+        department_t = _table(db, "departments")
+        department_name = db.scalar(
+            select(department_t.c.name).where(
+                department_t.c.id == _convert_value(department_t.c.id, department_id)
+            )
+        )
+
+    if person_type == "Employee":
+        return {
+            "personType": person_type,
+            "fullName": profile.get("full_name") or user.full_name,
+            "email": profile.get("email") or user.email,
+            "status": profile.get("status"),
+            "employeeCode": profile.get("employee_code"),
+            "jobTitle": profile.get("job_title"),
+            "employmentType": profile.get("employment_type"),
+            "departmentName": department_name,
+        }
+
+    mentor_name = None
+    mentor_id = profile.get("mentor_staff_id")
+    if mentor_id:
+        staff_t = _table(db, "staff")
+        mentor_name = db.scalar(
+            select(staff_t.c.full_name).where(
+                staff_t.c.id == _convert_value(staff_t.c.id, mentor_id)
+            )
+        )
+    feedback_t = _table(db, "intern-feedback")
+    feedback = db.execute(
+        select(feedback_t)
+        .where(feedback_t.c.intern_id == _convert_value(feedback_t.c.intern_id, profile["id"]))
+        .order_by(feedback_t.c.feedback_date.desc())
+        .limit(20)
+    ).mappings().all()
+    intern_tasks_t = _table(db, "intern-tasks")
+    intern_tasks = db.execute(
+        select(intern_tasks_t)
+        .where(intern_tasks_t.c.intern_id == _convert_value(intern_tasks_t.c.intern_id, profile["id"]))
+        .order_by(intern_tasks_t.c.due_date, intern_tasks_t.c.created_at.desc())
+        .limit(100)
+    ).mappings().all()
+    return {
+        "personType": person_type,
+        "fullName": profile.get("full_name") or user.full_name,
+        "email": profile.get("email") or user.email,
+        "status": profile.get("status"),
+        "internCode": profile.get("intern_code"),
+        "projectName": profile.get("project_name"),
+        "startsOn": profile.get("starts_on"),
+        "endsOn": profile.get("ends_on"),
+        "departmentName": department_name,
+        "mentorName": mentor_name,
+        "certificateStatus": profile.get("certificate_status"),
+        "mentorFeedback": [_serialize(item) for item in feedback],
+        "internTasks": [_serialize(item) for item in intern_tasks],
+    }
+
+
+def _attendance_day_status(day: date) -> str | None:
+    if day.weekday() == 6:
+        return "Sunday"
+    if day in _national_holidays(day.year):
+        return "National holiday"
+    return None
+
+
+def _monthly_attendance_summary(db: DbSession, person_type: str, profile: Any, attendance_resource: str, profile_key: str, today: date):
+    month_start = today.replace(day=1)
+    attendance_t = _table(db, attendance_resource)
+    profile_id = _convert_value(attendance_t.c[profile_key], profile["id"])
+    attendance_rows = db.execute(
+        select(attendance_t)
+        .where(attendance_t.c[profile_key] == profile_id)
+        .where(attendance_t.c.attendance_date >= _convert_value(attendance_t.c.attendance_date, month_start))
+        .where(attendance_t.c.attendance_date <= _convert_value(attendance_t.c.attendance_date, today))
+    ).mappings().all()
+
+    def as_date(value: Any) -> date:
+        if isinstance(value, datetime):
+            return value.date()
+        return value if isinstance(value, date) else date.fromisoformat(str(value)[:10])
+
+    attendance_by_date = {as_date(row["attendance_date"]): row for row in attendance_rows}
+    working_dates = {
+        day
+        for day in attendance_by_date.keys() | {
+            month_start + timedelta(days=offset)
+            for offset in range((today - month_start).days + 1)
+        }
+        if day <= today
+        and _attendance_day_status(day) is None
+        and attendance_by_date.get(day, {}).get("status") != "Holiday"
+    }
+
+    leave_resource = "staff-leave-applications" if person_type == "Employee" else "intern-leave-applications"
+    leave_t = _table(db, leave_resource)
+    person_field = "staff_id" if person_type == "Employee" else "intern_id"
+    approved_leaves = db.execute(
+        select(leave_t)
+        .where(leave_t.c[person_field] == _convert_value(leave_t.c[person_field], profile["id"]))
+        .where(leave_t.c.status == "Approved")
+        .where(leave_t.c.starts_on <= _convert_value(leave_t.c.starts_on, today.isoformat()))
+        .where(leave_t.c.ends_on >= _convert_value(leave_t.c.ends_on, month_start.isoformat()))
+    ).mappings().all()
+    approved_leave_dates: set[date] = set()
+    for leave in approved_leaves:
+        leave_start = max(as_date(leave["starts_on"]), month_start)
+        leave_end = min(as_date(leave["ends_on"]), today)
+        current = leave_start
+        while current <= leave_end:
+            if current in working_dates:
+                approved_leave_dates.add(current)
+            current += timedelta(days=1)
+
+    present_dates = {
+        day for day, row in attendance_by_date.items()
+        if day in working_dates and row.get("status") in {"Present", "Late"}
+    }
+    late_dates = {
+        day for day, row in attendance_by_date.items()
+        if day in working_dates and (row.get("status") == "Late" or bool(row.get("is_late")))
+    }
+    half_day_dates = {
+        day for day, row in attendance_by_date.items()
+        if day in working_dates and row.get("status") == "Half Day"
+    }
+    leave_dates = approved_leave_dates | {
+        day for day, row in attendance_by_date.items()
+        if day in working_dates and row.get("status") == "Leave"
+    }
+    absent_dates = {
+        day for day, row in attendance_by_date.items()
+        if day in working_dates and row.get("status") == "Absent"
+    } - leave_dates
+    present_dates -= leave_dates
+    half_day_dates -= leave_dates
+    recorded_dates = present_dates | half_day_dates | absent_dates | leave_dates
+    expected_workdays = len(working_dates) - len(leave_dates)
+    attendance_score = len(present_dates) + len(half_day_dates) * 0.5
+
+    return {
+        "month": today.strftime("%Y-%m"),
+        "workingDaysElapsed": len(working_dates),
+        "presentDays": len(present_dates),
+        "lateDays": len(late_dates - leave_dates),
+        "halfDays": len(half_day_dates),
+        "leaveDays": len(leave_dates),
+        "absentDays": len(absent_dates),
+        "unmarkedDays": len(working_dates - recorded_dates),
+        "attendanceRate": round(attendance_score / expected_workdays * 100, 1) if expected_workdays else 0,
+    }
+
+
+def _get_my_attendance_record(
+    db: DbSession,
+    attendance_resource: str,
+    profile_key: str,
+    profile_id: Any,
+    day: date,
+):
+    attendance_t = _table(db, attendance_resource)
+    return db.execute(
+        select(attendance_t)
+        .where(attendance_t.c[profile_key] == profile_id)
+        .where(attendance_t.c.attendance_date == _convert_value(attendance_t.c.attendance_date, day))
+    ).mappings().first()
+
+
+@router.get("/people/my-attendance", tags=["people management"])
+def get_my_attendance(user: CurrentUser, db: DbSession):
+    person_type, _, profile, attendance_resource, profile_key = _resolve_attendance_profile(user, db)
+    today = datetime.now(timezone.utc).astimezone(ATTENDANCE_TIMEZONE).date()
+    record = _get_my_attendance_record(
+        db, attendance_resource, profile_key, profile["id"], today
+    )
+    holiday_reason = _attendance_day_status(today)
+    return {
+        "personType": person_type,
+        "personId": str(profile["id"]),
+        "personName": profile.get("full_name") or user.full_name,
+        "attendanceDate": today.isoformat(),
+        "isWorkingDay": holiday_reason is None,
+        "nonWorkingReason": holiday_reason,
+        "record": _serialize(record) if record else None,
+        "monthlySummary": _monthly_attendance_summary(
+            db, person_type, profile, attendance_resource, profile_key, today
+        ),
+    }
+
+
+@router.post("/people/my-attendance/check-in", tags=["people management"])
+def check_in_my_attendance(
+    payload: SelfAttendanceCheckIn,
+    user: CurrentUser,
+    db: DbSession,
+):
+    person_type, _, profile, attendance_resource, profile_key = _resolve_attendance_profile(user, db)
+    now = datetime.now(timezone.utc)
+    local_now = now.astimezone(ATTENDANCE_TIMEZONE)
+    today = local_now.date()
+    holiday_reason = _attendance_day_status(today)
+    if holiday_reason:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Check-in is not available on {holiday_reason.lower()}.",
+        )
+    if payload.mode == "Field Visit":
+        if payload.latitude is None or payload.longitude is None:
+            raise HTTPException(status_code=422, detail="Capture your current GPS location for a field visit.")
+        if not payload.client_organization.strip():
+            raise HTTPException(status_code=422, detail="Client or organization is required for a field visit.")
+        if not payload.visit_purpose.strip():
+            raise HTTPException(status_code=422, detail="Visit purpose is required for a field visit.")
+        if not payload.daily_report.strip():
+            raise HTTPException(status_code=422, detail="A daily report is required for a field visit.")
+        photo_match = re.fullmatch(r"/api/uploads/([A-Za-z0-9_.-]+)", payload.visit_photo_url or "")
+        if not photo_match:
+            raise HTTPException(status_code=422, detail="Upload a valid field-visit photo.")
+        photo_path = UPLOAD_DIR / photo_match.group(1)
+        if photo_path.suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp"} or not photo_path.is_file():
+            raise HTTPException(status_code=422, detail="The field-visit photo must be an uploaded image.")
+
+    if _get_my_attendance_record(db, attendance_resource, profile_key, profile["id"], today):
+        raise HTTPException(status_code=409, detail="Attendance has already been checked in for today.")
+
+    attendance_t = _table(db, attendance_resource)
+    is_late = local_now.time().replace(tzinfo=None) > datetime.strptime("10:15", "%H:%M").time()
+    record_id = uuid.uuid4()
+    if payload.mode == "Field Visit":
+        check_in_latitude = payload.latitude
+        check_in_longitude = payload.longitude
+        check_in_location = f"{payload.latitude:.7f}, {payload.longitude:.7f}"
+    else:
+        check_in_latitude = None
+        check_in_longitude = None
+        check_in_location = ""
+    values = {
+        "id": _convert_value(attendance_t.c.id, str(record_id)),
+        profile_key: profile["id"],
+        "attendance_date": _convert_value(attendance_t.c.attendance_date, today),
+        "check_in": now,
+        "status": "Late" if is_late else "Present",
+        "is_late": is_late,
+        "check_in_latitude": check_in_latitude,
+        "check_in_longitude": check_in_longitude,
+        "check_in_location": check_in_location,
+        "attendance_mode": payload.mode,
+        "client_organization": payload.client_organization.strip(),
+        "visit_purpose": payload.visit_purpose.strip(),
+        "visit_photo_url": payload.visit_photo_url if payload.mode == "Field Visit" else None,
+        "daily_report": payload.daily_report.strip(),
+        "created_at": now,
+    }
+    if person_type == "Intern":
+        values["note"] = payload.daily_report.strip()
+    db.execute(insert(attendance_t).values(**values))
+    _record_audit(
+        db,
+        user,
+        "CREATE",
+        attendance_resource.replace("-", "_"),
+        str(record_id),
+        {"attendanceDate": today.isoformat(), "status": values["status"], "mode": payload.mode},
+    )
+    db.commit()
+    return {
+        "recordId": str(record_id),
+        "checkIn": now.isoformat(),
+        "status": values["status"],
+        "isLate": is_late,
+    }
+
+
+@router.post("/people/my-attendance/check-out", tags=["people management"])
+def check_out_my_attendance(
+    payload: SelfAttendanceCheckOut,
+    user: CurrentUser,
+    db: DbSession,
+):
+    _, _, profile, attendance_resource, profile_key = _resolve_attendance_profile(user, db)
+    now = datetime.now(timezone.utc)
+    today = now.astimezone(ATTENDANCE_TIMEZONE).date()
+    attendance_t = _table(db, attendance_resource)
+    record = _get_my_attendance_record(db, attendance_resource, profile_key, profile["id"], today)
+    if not record or not record.get("check_in"):
+        raise HTTPException(status_code=409, detail="Check in before checking out.")
+    if record.get("check_out"):
+        raise HTTPException(status_code=409, detail="Attendance has already been checked out for today.")
+
+    field_visit = record.get("attendance_mode") == "Field Visit"
+    if field_visit and (payload.latitude is None or payload.longitude is None):
+        raise HTTPException(status_code=422, detail="Capture your current GPS location for a field visit.")
+
+    check_in = record["check_in"]
+    if isinstance(check_in, str):
+        check_in = datetime.fromisoformat(check_in.replace("Z", "+00:00"))
+    if check_in.tzinfo is None:
+        check_in = check_in.replace(tzinfo=timezone.utc)
+    hours_worked = max(0, (now - check_in).total_seconds() / 3600)
+    is_late = bool(record.get("is_late"))
+    if hours_worked < 3:
+        attendance_status = "Absent"
+    elif hours_worked < 8:
+        attendance_status = "Half Day"
+    else:
+        attendance_status = "Late" if is_late else "Present"
+    if field_visit:
+        check_out_latitude = payload.latitude
+        check_out_longitude = payload.longitude
+        check_out_location = f"{payload.latitude:.7f}, {payload.longitude:.7f}"
+    else:
+        check_out_latitude = None
+        check_out_longitude = None
+        check_out_location = ""
+    db.execute(
+        update(attendance_t)
+        .where(attendance_t.c.id == record["id"])
+        .values(
+            check_out=now,
+            check_out_latitude=check_out_latitude,
+            check_out_longitude=check_out_longitude,
+            check_out_location=check_out_location,
+            hours_worked=round(hours_worked, 2),
+            status=attendance_status,
+        )
+    )
+    _record_audit(
+        db,
+        user,
+        "UPDATE",
+        attendance_resource.replace("-", "_"),
+        str(record["id"]),
+        {"status": attendance_status, "checkedOut": True},
+    )
+    db.commit()
+    return {
+        "recordId": str(record["id"]),
+        "checkOut": now.isoformat(),
+        "hoursWorked": round(hours_worked, 2),
+        "status": attendance_status,
     }
 
 
@@ -332,7 +847,7 @@ def get_payroll_deduction_summary(
 # -------------------------------------------------------------------------
 @router.get("/people/intern/dashboard", tags=["people management"])
 def get_intern_dashboard(user: CurrentUser, db: DbSession):
-    _require_role(user, READ_ROLES)
+    _require_role(user, PEOPLE_READ_ROLES)
     intern_t = _table(db, "intern-profiles")
     app_t = _table(db, "intern-applications")
     dept_t = _table(db, "departments")
@@ -381,7 +896,7 @@ def get_intern_dashboard(user: CurrentUser, db: DbSession):
 # -------------------------------------------------------------------------
 @router.get("/people/volunteer/dashboard", tags=["people management"])
 def get_volunteer_dashboard(user: CurrentUser, db: DbSession):
-    _require_role(user, READ_ROLES)
+    _require_role(user, PEOPLE_READ_ROLES)
     vol_t = _table(db, "volunteers")
     app_t = _table(db, "volunteer-applications")
     assign_t = _table(db, "volunteer-assignments")
@@ -415,7 +930,7 @@ def get_volunteer_dashboard(user: CurrentUser, db: DbSession):
 # -------------------------------------------------------------------------
 @router.post("/people/recruitment/convert-applicant", tags=["people management"])
 def convert_applicant_to_employee(payload: dict[str, Any], user: CurrentUser, db: DbSession):
-    _require_role(user, {"Admin", "Staff"})
+    _require_role(user, {"Admin", "Staff", "HR"})
     applicant_id = payload.get("applicantId")
     if not applicant_id:
         raise HTTPException(status_code=422, detail="applicantId is required.")
@@ -505,7 +1020,7 @@ def convert_applicant_to_employee(payload: dict[str, Any], user: CurrentUser, db
 # -------------------------------------------------------------------------
 @router.post("/people/intern/select-applicant", tags=["people management"])
 def select_intern_applicant(payload: dict[str, Any], user: CurrentUser, db: DbSession):
-    _require_role(user, {"Admin", "Project Manager", "Staff"})
+    _require_role(user, HR_ROLES)
     application_id = payload.get("applicationId")
     if not application_id:
         raise HTTPException(status_code=422, detail="applicationId is required.")
@@ -607,7 +1122,7 @@ def select_intern_applicant(payload: dict[str, Any], user: CurrentUser, db: DbSe
 # Intern task history and monthly reports
 @router.post("/people/intern/task-history/archive", tags=["people management"])
 def archive_intern_task_history(user: CurrentUser, db: DbSession):
-    _require_role(user, {"Admin", "Project Manager", "Staff"})
+    _require_role(user, HR_ROLES)
     now = datetime.now(timezone.utc)
     month_start = datetime(now.year, now.month, 1, tzinfo=timezone.utc)
     rows = db.execute(text(
@@ -664,7 +1179,7 @@ def archive_intern_task_history(user: CurrentUser, db: DbSession):
 
 @router.get("/people/intern/task-history/{task_id}", tags=["people management"])
 def get_intern_task_history(task_id: str, user: CurrentUser, db: DbSession):
-    _require_role(user, {"Admin", "Project Manager", "Staff"})
+    _require_role(user, HR_ROLES)
     rows = db.execute(text(
         """
         SELECT h.id, h.field_name, h.old_value, h.new_value, h.created_at,
@@ -683,7 +1198,7 @@ def get_intern_task_history(task_id: str, user: CurrentUser, db: DbSession):
 # -------------------------------------------------------------------------
 @router.post("/people/volunteer/approve-applicant", tags=["people management"])
 def approve_volunteer_applicant(payload: dict[str, Any], user: CurrentUser, db: DbSession):
-    _require_role(user, {"Admin", "Project Manager", "Staff"})
+    _require_role(user, HR_ROLES)
     application_id = payload.get("applicationId")
     if not application_id:
         raise HTTPException(status_code=422, detail="applicationId is required.")

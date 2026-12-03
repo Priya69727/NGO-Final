@@ -197,6 +197,7 @@ export default function App() {
               <Route path="/login" element={<GuestRoute><LoginPage /></GuestRoute>} />
               <Route path="/register" element={<GuestRoute><RegisterPage /></GuestRoute>} />
               <Route path="/access-pending" element={<MemberRoute><AccessPendingPage /></MemberRoute>} />
+              <Route path="/my-attendance" element={<Navigate to="/people-management/workspace?view=attendance" replace />} />
               <Route path="/" element={<ProtectedRoute><AccessGuard><Layout /></AccessGuard></ProtectedRoute>}>
                 <Route index element={<IndexRedirect />} />
                 <Route path="home" element={<RoleHome />} />
@@ -319,16 +320,20 @@ export default function App() {
                   }
                 />
                 <Route
-                  path="people-management/calendar"
+                  path="people-management/workspace"
                   element={<div className="people-module"><PeopleWorkspacePage /></div>}
+                />
+                <Route
+                  path="people-management/calendar"
+                  element={<Navigate to="/people-management/workspace?view=calendar" replace />}
                 />
                 <Route
                   path="people-management/tasks"
-                  element={<div className="people-module"><PeopleWorkspacePage /></div>}
+                  element={<Navigate to="/people-management/workspace?view=tasks" replace />}
                 />
                 <Route
                   path="people-management/attendance"
-                  element={<div className="people-module"><PeopleWorkspacePage /></div>}
+                  element={<Navigate to="/people-management/workspace?view=attendance" replace />}
                 />
                 <Route path="*" element={<IndexRedirect />} />
               </Route>

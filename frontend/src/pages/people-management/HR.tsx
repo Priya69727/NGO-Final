@@ -19,7 +19,7 @@ const TABS = [
   { id: 'departments', label: 'Departments' },
   { id: 'requirements', label: 'Requirements' },
   { id: 'recruitment', label: 'Recruitment & Applicants' },
-  { id: 'attendance', label: 'Attendance & Leave' },
+  { id: 'attendance', label: 'Leave Applications' },
   { id: 'performance', label: 'Performance' },
   { id: 'payroll', label: 'Payroll & Finance' },
   { id: 'reports', label: 'Reports & Exports' },
@@ -74,7 +74,7 @@ export default function HRPage() {
     <div className="flex flex-col gap-5">
       <PageHeader
         title="HR & Workforce Management"
-        subtitle="Manage employees, organizational departments, hiring requirements, recruitment pipeline, attendance, performance, and payroll."
+        subtitle="Manage employees, departments, recruitment, leave, performance, and payroll. Review team attendance in the shared workforce workspace."
         action={
           <div className="flex items-center gap-2">
             <button
@@ -144,7 +144,7 @@ export default function HRPage() {
       )}
 
       {tab === 'attendance' && (
-        <AttendanceTab employees={employees} onRefreshStats={() => void loadData()} />
+        <AttendanceTab employees={employees} onRefreshStats={() => void loadData()} leaveOnly />
       )}
 
       {tab === 'performance' && (

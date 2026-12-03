@@ -32,7 +32,7 @@ export default function AssignmentsTab({ volunteers, assignments, onAdd, onStatu
       </div>
       <div className="card overflow-hidden"><DataTable columns={cols} rows={rows} rowKey={a => a.id} onRowClick={a => setSelId(a.id)} emptyTitle="No assignments here" /></div>
       <Modal open={open} onClose={() => setOpen(false)} title="Assign Volunteer" submitLabel="Assign" onSubmit={submit}>
-        <SelectField label="Volunteer" value={f.volunteerId} onChange={set('volunteerId')} options={volunteers.filter(v => v.status === 'Active').map(v => v.id)} wide />
+        <SelectField label="Volunteer" value={f.volunteerId} onChange={set('volunteerId')} options={volunteers.filter(v => v.status === 'Active').map(v => ({ label: `${v.displayId} - ${v.name}`, value: v.id }))} wide />
         <SelectField label="Type" value={f.kind} onChange={set('kind')} options={['Project', 'Event']} />
         <SelectField label={f.kind} value={f.target} onChange={set('target')} options={f.kind === 'Project' ? PROJECTS : EVENTS} />
         <TextField label="Role" value={f.role} onChange={set('role')} required />

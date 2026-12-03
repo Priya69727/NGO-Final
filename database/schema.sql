@@ -13,7 +13,7 @@ CREATE TABLE IF NOT EXISTS users (
     full_name text NOT NULL,
     email text NOT NULL UNIQUE,
     password_hash text NOT NULL,
-    role text NOT NULL CHECK (role IN ('Admin', 'Project Manager', 'Staff', 'Volunteer', 'Board', 'Member')),
+    role text NOT NULL CHECK (role IN ('Admin', 'Project Manager', 'HR', 'Staff', 'Employee', 'Intern', 'Volunteer', 'Board', 'Member')),
     department_id text REFERENCES departments(id) ON DELETE SET NULL,
     phone text,
     is_active boolean NOT NULL DEFAULT true,

@@ -6,11 +6,10 @@ from typing import Any
 import phonenumbers
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
-from sqlalchemy import String, Table, case, cast, func, insert, literal, or_, select, update
+from sqlalchemy import String, Table, case, cast, false, func, insert, literal, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
 from app.api.records import (
-    READ_ROLES,
     _convert_value,
     _metadata,
     _record_audit,
@@ -24,7 +23,7 @@ from app.dependencies import CurrentUser, DbSession
 from app.schemas import to_camel
 
 router = APIRouter(prefix="/api", tags=["people management"])
-HR_ROLES = {"Admin", "Project Manager", "Staff"}
+HR_ROLES = {"Admin", "Project Manager", "Staff", "HR"}
 TASK_STATUSES = {"Not Started", "In Progress", "On Hold", "Completed"}
 TASK_PRIORITIES = {"Low", "Medium", "High", "Critical"}
 OPPORTUNITY_TYPES = {"Job", "Internship", "Volunteer"}
@@ -168,22 +167,22 @@ def _task_join(db):
 
 def _assigned_task_filter(db, task, user):
     user_id = _uuid(user.id, "User")
-    assignments = (
-        ("staff_profiles", "staff_id"),
-        ("intern_profiles", "intern_id"),
-        ("volunteer_profiles", "volunteer_id"),
-    )
+    assignments = {
+        "Employee": (("staff_profiles", "staff_id"),),
+        "Intern": (("intern_profiles", "intern_id"),),
+        "Volunteer": (("volunteer_profiles", "volunteer_id"),),
+    }.get(user.role, ())
     conditions = []
     for table_name, task_column in assignments:
         profile = _named_table(db, table_name)
         conditions.append(
             task.c[task_column].in_(
-            select(profile.c.id).where(
-                profile.c.user_id == _column_id(profile.c.user_id, user_id)
-            )
+                select(profile.c.id).where(
+                    profile.c.user_id == _column_id(profile.c.user_id, user_id)
+                )
             )
         )
-    return or_(*conditions)
+    return or_(*conditions) if conditions else false()
 
 
 def _task_dict(row) -> dict[str, Any]:
@@ -263,11 +262,23 @@ def _is_assignee(db, task, user) -> bool:
     intern = _named_table(db, "intern_profiles")
     volunteer = _named_table(db, "volunteer_profiles")
     user_id = _uuid(user.id, "User")
-    return any((
-        task["staff_id"] is not None and db.scalar(select(staff.c.id).where(staff.c.id == task["staff_id"], staff.c.user_id == _column_id(staff.c.user_id, user_id))) is not None,
-        task["intern_id"] is not None and db.scalar(select(intern.c.id).where(intern.c.id == task["intern_id"], intern.c.user_id == _column_id(intern.c.user_id, user_id))) is not None,
-        task["volunteer_id"] is not None and db.scalar(select(volunteer.c.id).where(volunteer.c.id == task["volunteer_id"], volunteer.c.user_id == _column_id(volunteer.c.user_id, user_id))) is not None,
-    ))
+    profiles = {
+        "Employee": ((staff, "staff_id"),),
+        "Intern": ((intern, "intern_id"),),
+        "Volunteer": ((volunteer, "volunteer_id"),),
+    }.get(user.role, ())
+    for profile, task_key in profiles:
+        profile_id = task[task_key]
+        if profile_id is None:
+            continue
+        if db.scalar(
+            select(profile.c.id).where(
+                profile.c.id == profile_id,
+                profile.c.user_id == _column_id(profile.c.user_id, user_id),
+            )
+        ) is not None:
+            return True
+    return False
 
 
 def _record_task_history(db, task_id, actor_id, old, new) -> None:
@@ -299,7 +310,7 @@ def list_people_tasks(
     search: str | None = Query(default=None, max_length=200),
 ):
     is_hr = user.role in HR_ROLES
-    if not is_hr and user.role != "Volunteer":
+    if not is_hr and user.role not in {"Employee", "Intern", "Volunteer"}:
         raise HTTPException(status_code=403, detail="You do not have permission to view these tasks.")
     task, query = _task_join(db)
     if not is_hr:
@@ -645,7 +656,7 @@ def get_people_calendar(
     status: str | None = None,
     event_type: str | None = Query(default=None, alias="eventType"),
 ):
-    _require_role(user, READ_ROLES)
+    _require_role(user, HR_ROLES)
     if date_from and date_to and date_from > date_to:
         raise HTTPException(status_code=422, detail="The end of the date range cannot precede its start.")
     events: list[dict[str, Any]] = []
@@ -696,6 +707,34 @@ def get_people_calendar(
         ("intern-attendance", "intern_id", "intern_profiles", "Intern"),
         ("volunteer-attendance", "volunteer_id", "volunteer_profiles", "Volunteer"),
     )
+    leave_applications = _table(db, "staff-leave-applications")
+    staff_profiles = _named_table(db, "staff_profiles")
+    approved_leave_ranges: dict[str, list[tuple[date, date]]] = {}
+    leave_rows = db.execute(
+        select(
+            leave_applications,
+            staff_profiles.c.full_name.label("person_name"),
+            staff_profiles.c.department_id.label("department_id"),
+        )
+        .select_from(leave_applications.join(staff_profiles, leave_applications.c.staff_id == staff_profiles.c.id))
+        .where(leave_applications.c.status == "Approved")
+    ).mappings().all()
+    for row in leave_rows:
+        starts_on = _as_date(row["starts_on"])
+        ends_on = _as_date(row["ends_on"])
+        if not starts_on or not ends_on:
+            continue
+        staff_id = str(row["staff_id"])
+        approved_leave_ranges.setdefault(staff_id, []).append((starts_on, ends_on))
+        events.append({
+            "id": f"leave:{row['id']}", "eventType": "Attendance",
+            "title": f"On leave · {row['person_name']}", "assignedPerson": row["person_name"],
+            "personId": staff_id, "personType": "Employee", "departmentId": row["department_id"],
+            "startDate": row["starts_on"], "dueDate": row["ends_on"], "status": "Leave",
+            "priority": None, "description": f"{row['leave_type']}: {row['reason']}",
+            "link": "/people-management/hr",
+        })
+
     for resource, person_column, person_table_name, role in attendance_sources:
         records = _table(db, resource)
         people = _named_table(db, person_table_name)
@@ -704,9 +743,17 @@ def get_people_calendar(
             select(records, people.c.full_name.label("person_name"), department_column.label("department_id"))
             .select_from(records.join(people, records.c[person_column] == people.c.id))
         ).mappings().all():
+            if row["status"] != "Leave":
+                continue
+            attendance_date = _as_date(row["attendance_date"])
+            if role == "Employee" and attendance_date and any(
+                start <= attendance_date <= end
+                for start, end in approved_leave_ranges.get(str(row[person_column]), [])
+            ):
+                continue
             item = {
                 "id": f"attendance:{role}:{row['id']}", "eventType": "Attendance",
-                "title": f"{role} attendance · {row['status']}", "assignedPerson": row["person_name"],
+                "title": f"On leave · {row['person_name']}", "assignedPerson": row["person_name"],
                 "personId": str(row[person_column]), "personType": role, "departmentId": row["department_id"],
                 "startDate": row["attendance_date"], "dueDate": row["attendance_date"], "status": row["status"],
                 "priority": None, "description": row.get("notes") or row.get("note") or "",

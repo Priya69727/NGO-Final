@@ -3,7 +3,10 @@ import { apiRequest } from "./apiClient"
 export const ADMIN_ROLES = [
   "Admin",
   "Project Manager",
+  "HR",
   "Staff",
+  "Employee",
+  "Intern",
   "Volunteer",
   "Board",
   "Member",

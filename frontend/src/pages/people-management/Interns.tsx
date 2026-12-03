@@ -15,7 +15,7 @@ const TABS = [
   { id: 'applications', label: 'Applications' },
   { id: 'list', label: 'Intern List' },
   { id: 'work', label: 'Internship Work' },
-  { id: 'feedback', label: 'Attendance & Feedback' },
+  { id: 'feedback', label: 'Mentor Feedback' },
   { id: 'completion', label: 'Completion & Certificate' },
   { id: 'reports', label: 'Reports' },
 ];
@@ -103,7 +103,7 @@ export default function InternsPage() {
         />
       )}
       {tab === 'work' && <WorkTab interns={interns} onRefreshStats={() => void loadData()} />}
-      {tab === 'feedback' && <FeedbackTab interns={interns} onRefreshStats={() => void loadData()} />}
+      {tab === 'feedback' && <FeedbackTab interns={interns} onRefreshStats={() => void loadData()} showAttendance={false} />}
       {tab === 'completion' && (
         <CompletionTab interns={interns} departments={departments} onRefreshStats={() => void loadData()} />
       )}

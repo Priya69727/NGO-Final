@@ -45,6 +45,7 @@ RESOURCES = {
     "staff": "staff_profiles",
     "staff-attendance": "staff_attendance",
     "staff-leave-applications": "staff_leave_applications",
+    "intern-leave-applications": "intern_leave_applications",
     "staff-performance-reviews": "staff_performance_reviews",
     "staff-payroll": "staff_payroll",
     "hr-requirements": "hr_requirements",
@@ -69,6 +70,31 @@ RESOURCES = {
 }
 
 READ_ROLES = {"Admin", "Project Manager", "Staff"}
+PEOPLE_READ_ROLES = READ_ROLES | {"HR"}
+PEOPLE_RESOURCES = {
+    "departments",
+    "staff",
+    "staff-attendance",
+    "staff-leave-applications",
+    "intern-leave-applications",
+    "staff-performance-reviews",
+    "staff-payroll",
+    "hr-requirements",
+    "hr-applicants",
+    "intern-applications",
+    "intern-application-history",
+    "intern-profiles",
+    "intern-tasks",
+    "intern-attendance",
+    "intern-feedback",
+    "intern-certificates",
+    "volunteers",
+    "volunteer-applications",
+    "volunteer-assignments",
+    "volunteer-attendance",
+    "volunteer-feedback",
+    "volunteer-recognitions",
+}
 WRITE_ROLES = {
     "proposals": {"Admin", "Project Manager", "Staff"},
     "projects": {"Admin", "Project Manager"},
@@ -93,27 +119,28 @@ WRITE_ROLES = {
     "donor-interactions": {"Admin", "Staff"},
     "events": {"Admin", "Project Manager", "Staff"},
     "event-registrations": {"Admin", "Project Manager", "Staff"},
-    "departments": {"Admin"},
-    "staff": {"Admin", "Project Manager", "Staff"},
-    "staff-attendance": {"Admin", "Project Manager", "Staff"},
-    "staff-leave-applications": {"Admin", "Project Manager", "Staff"},
-    "staff-performance-reviews": {"Admin", "Project Manager", "Staff"},
-    "staff-payroll": {"Admin", "Staff"},
-    "hr-requirements": {"Admin", "Project Manager", "Staff"},
-    "hr-applicants": {"Admin", "Project Manager", "Staff"},
-    "intern-applications": {"Admin", "Project Manager", "Staff"},
-    "intern-application-history": {"Admin", "Project Manager", "Staff"},
-    "intern-profiles": {"Admin", "Project Manager", "Staff"},
-    "intern-tasks": {"Admin", "Project Manager", "Staff"},
-    "intern-attendance": {"Admin", "Project Manager", "Staff"},
-    "intern-feedback": {"Admin", "Project Manager", "Staff"},
-    "intern-certificates": {"Admin", "Staff"},
-    "volunteers": {"Admin", "Project Manager", "Staff"},
-    "volunteer-applications": {"Admin", "Project Manager", "Staff"},
-    "volunteer-assignments": {"Admin", "Project Manager", "Staff"},
-    "volunteer-attendance": {"Admin", "Project Manager", "Staff"},
-    "volunteer-feedback": {"Admin", "Project Manager", "Staff"},
-    "volunteer-recognitions": {"Admin", "Project Manager", "Staff"},
+    "departments": {"Admin", "HR"},
+    "staff": {"Admin", "Project Manager", "Staff", "HR"},
+    "staff-attendance": {"Admin", "Project Manager", "Staff", "HR"},
+    "staff-leave-applications": {"Admin", "HR"},
+    "intern-leave-applications": {"Admin", "HR"},
+    "staff-performance-reviews": {"Admin", "Project Manager", "Staff", "HR"},
+    "staff-payroll": {"Admin", "Staff", "HR"},
+    "hr-requirements": {"Admin", "Project Manager", "Staff", "HR"},
+    "hr-applicants": {"Admin", "Project Manager", "Staff", "HR"},
+    "intern-applications": {"Admin", "Project Manager", "Staff", "HR"},
+    "intern-application-history": {"Admin", "Project Manager", "Staff", "HR"},
+    "intern-profiles": {"Admin", "Project Manager", "Staff", "HR"},
+    "intern-tasks": {"Admin", "Project Manager", "Staff", "HR"},
+    "intern-attendance": {"Admin", "Project Manager", "Staff", "HR"},
+    "intern-feedback": {"Admin", "Project Manager", "Staff", "HR"},
+    "intern-certificates": {"Admin", "Staff", "HR"},
+    "volunteers": {"Admin", "Project Manager", "Staff", "HR"},
+    "volunteer-applications": {"Admin", "Project Manager", "Staff", "HR"},
+    "volunteer-assignments": {"Admin", "Project Manager", "Staff", "HR"},
+    "volunteer-attendance": {"Admin", "Project Manager", "Staff", "HR"},
+    "volunteer-feedback": {"Admin", "Project Manager", "Staff", "HR"},
+    "volunteer-recognitions": {"Admin", "Project Manager", "Staff", "HR"},
     "communications": {"Admin", "Staff"},
     "resources": {"Admin", "Project Manager", "Staff"},
     "risks": {"Admin", "Project Manager", "Staff"},
@@ -133,6 +160,22 @@ def _snake_case(value: str) -> str:
 def _camel_case(value: str) -> str:
     first, *rest = value.split("_")
     return first + "".join(part.capitalize() for part in rest)
+
+
+def _integrity_conflict_detail(error: IntegrityError, resource: str, action: str) -> str:
+    """Turn common PostgreSQL integrity errors into useful, safe API messages."""
+    message = str(getattr(error, "orig", error))
+    duplicate = re.search(r"Key \(([^)]+)\)=\(.+\) already exists", message)
+    if duplicate:
+        fields = [_camel_case(field.strip()) for field in duplicate.group(1).split(",")]
+        field_label = " and ".join(fields)
+        return f"A {resource.replace('-', ' ')} with the same {field_label} already exists."
+    if "foreign key constraint" in message.lower():
+        verb = "update" if action == "update" else "create"
+        return f"This {resource.replace('-', ' ')} cannot be {verb}d because it references missing or protected data."
+    if "check constraint" in message.lower():
+        return f"The {resource.replace('-', ' ')} contains a value that is not allowed."
+    return "The record conflicts with existing data or a database constraint."
 
 
 def _table(db, resource: str) -> Table:
@@ -245,6 +288,7 @@ def _validate_people_values(db, resource: str, table: Table, values: dict[str, A
         "intern-attendance": ("intern_id", "attendance_date", "status"),
         "volunteer-attendance": ("volunteer_id", "attendance_date", "status"),
         "staff-leave-applications": ("staff_id", "leave_type", "starts_on", "ends_on", "reason"),
+        "intern-leave-applications": ("intern_id", "leave_type", "starts_on", "ends_on", "reason"),
     }
     for field in required_fields.get(resource, ()):
         value = effective_values.get(field)
@@ -359,16 +403,17 @@ def _validate_people_values(db, resource: str, table: Table, values: dict[str, A
             if db.scalar(select(table.c.id).where(*conditions).limit(1)) is not None:
                 raise HTTPException(status_code=409, detail="A payroll record already exists for this employee and month.")
 
-    if resource == "staff-leave-applications":
-        staff_id = effective_values.get("staff_id")
+    if resource in {"staff-leave-applications", "intern-leave-applications"}:
+        person_field = "staff_id" if resource == "staff-leave-applications" else "intern_id"
+        person_id = effective_values.get(person_field)
         starts_on = effective_values.get("starts_on")
         ends_on = effective_values.get("ends_on")
         status_value = effective_values.get("status", "Pending")
         if starts_on and ends_on and ends_on < starts_on:
             raise HTTPException(status_code=422, detail="Leave end date cannot be earlier than its start date.")
-        if staff_id and starts_on and ends_on and status_value not in {"Rejected", "Cancelled"}:
+        if person_id and starts_on and ends_on and status_value not in {"Rejected", "Cancelled"}:
             conditions = [
-                table.c.staff_id == staff_id,
+                table.c[person_field] == person_id,
                 table.c.status.in_(["Pending", "Approved"]),
                 table.c.starts_on <= ends_on,
                 table.c.ends_on >= starts_on,
@@ -514,7 +559,7 @@ def list_records(
     order: str = Query(default="asc", pattern="^(asc|desc)$"),
 ):
     if resource != "departments":
-        _require_role(user, READ_ROLES)
+        _require_role(user, PEOPLE_READ_ROLES if resource in PEOPLE_RESOURCES else READ_ROLES)
     table = _table(db, resource)
     query = select(table)
     count_query = select(func.count()).select_from(table)
@@ -555,7 +600,7 @@ def list_records(
 
 def get_record(resource: str, record_id: str, user: CurrentUser, db: DbSession):
     if resource != "departments":
-        _require_role(user, READ_ROLES)
+        _require_role(user, PEOPLE_READ_ROLES if resource in PEOPLE_RESOURCES else READ_ROLES)
     table = _table(db, resource)
     if len(table.primary_key.columns) != 1:
         raise HTTPException(status_code=501, detail="This resource does not support record lookup.")
@@ -605,7 +650,7 @@ def create_record(resource: str, payload: dict[str, Any], user: CurrentUser, db:
         db.rollback()
         raise HTTPException(
             status_code=409,
-            detail="The record conflicts with existing data or a database constraint.",
+            detail=_integrity_conflict_detail(error, resource, "create"),
         ) from error
 
     except (DataError, StatementError) as error:
@@ -708,7 +753,7 @@ def update_record(resource: str, record_id: str, payload: dict[str, Any], user: 
         db.rollback()
         raise HTTPException(
             status_code=409,
-            detail="The update conflicts with existing data or a database constraint.",
+            detail=_integrity_conflict_detail(error, resource, "update"),
         ) from error
 
     except (DataError, StatementError) as error:

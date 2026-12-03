@@ -135,6 +135,8 @@ export default function PayrollTab({ employees, onRefreshStats }: Props) {
         totalPresentDays: deductionSummary?.totalPresentDays ?? 0,
         approvedLeaveDays: deductionSummary?.approvedLeaveDays ?? 0,
         unauthorizedAbsentDays: deductionSummary?.unauthorizedAbsentDays ?? 0,
+        halfDayCount: deductionSummary?.halfDayCount ?? 0,
+        halfDayDeduction: deductionSummary?.halfDayDeduction ?? 0,
         perDaySalary: deductionSummary?.perDaySalary ?? 0,
         totalSalaryDeduction: deductionSummary?.totalSalaryDeduction ?? 0,
         paymentStatus,
@@ -247,6 +249,7 @@ export default function PayrollTab({ employees, onRefreshStats }: Props) {
           <div>{r.totalWorkingDays ?? 0} working / {r.totalPresentDays ?? 0} present</div>
           <div>{r.approvedLeaveDays ?? 0} approved leave days</div>
           <div>{r.unauthorizedAbsentDays ?? 0} unauthorized absent</div>
+          <div>{r.halfDayCount ?? 0} half days (₹{Number(r.halfDayDeduction ?? 0).toLocaleString()})</div>
           <div>₹{Number(r.perDaySalary ?? 0).toLocaleString()} per day</div>
           <div className="font-bold text-rose-600">Deduction ₹{Number(r.totalSalaryDeduction ?? r.deductions).toLocaleString()}</div>
         </div>
@@ -454,6 +457,7 @@ export default function PayrollTab({ employees, onRefreshStats }: Props) {
               <span>Present: <strong>{deductionSummary.totalPresentDays}</strong></span>
               <span>Approved leave: <strong>{deductionSummary.approvedLeaveDays}</strong></span>
               <span>Unauthorized absent: <strong>{deductionSummary.unauthorizedAbsentDays}</strong></span>
+              <span>Half days: <strong>{deductionSummary.halfDayCount}</strong> · ₹{deductionSummary.halfDayDeduction.toLocaleString()} deduction</span>
               <span>Per-day: <strong>₹{deductionSummary.perDaySalary.toLocaleString()}</strong></span>
               <span>Deduction: <strong>₹{deductionSummary.totalSalaryDeduction.toLocaleString()}</strong></span>
               <span>Net: <strong>₹{deductionSummary.finalNetSalary.toLocaleString()}</strong></span>

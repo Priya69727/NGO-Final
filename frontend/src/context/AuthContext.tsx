@@ -5,7 +5,7 @@ export interface AuthUser {
   id: string;
   fullName: string;
   email: string;
-  role: 'Admin' | 'Project Manager' | 'Staff' | 'Volunteer' | 'Board' | 'Member';
+  role: 'Admin' | 'Project Manager' | 'HR' | 'Staff' | 'Employee' | 'Intern' | 'Volunteer' | 'Board' | 'Member';
 }
 
 interface AuthContextValue {

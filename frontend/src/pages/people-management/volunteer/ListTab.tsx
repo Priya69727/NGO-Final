@@ -22,7 +22,7 @@ export default function ListTab({ volunteers }: { volunteers: Volunteer[] }) {
   const sel = volunteers.find(v => v.id === selId) ?? null;
   const rows = volunteers.filter(v => (v.name + v.city + v.email).toLowerCase().includes(search.toLowerCase()) && (skill === 'All' || v.skills.includes(skill)) && (status === 'All' || v.status === status));
   const cols: Column<Volunteer>[] = [
-    { header: 'Volunteer', render: v => <div className="flex items-center gap-3"><Avatar name={v.name} color={ACCENT.volunteer} /><div><div className="font-semibold text-slate-800">{v.name}</div><div className="text-[11px] text-slate-400">{v.id}</div></div></div> },
+    { header: 'Volunteer', render: v => <div className="flex items-center gap-3"><Avatar name={v.name} color={ACCENT.volunteer} /><div><div className="font-semibold text-slate-800">{v.name}</div><div className="text-[11px] text-slate-400">{v.displayId}</div></div></div> },
     { header: 'City', render: v => v.city },
     { header: 'Skills', render: v => <span className="text-xs text-slate-500">{v.skills.join(', ')}</span> },
     { header: 'Hours', render: v => v.hours },
@@ -34,7 +34,7 @@ export default function ListTab({ volunteers }: { volunteers: Volunteer[] }) {
         { label: 'Skills', value: skill, options: SKILLS, onChange: setSkill }, { label: 'Statuses', value: status, options: ['Active', 'Inactive'], onChange: setStatus }]} />
       <div className="card overflow-hidden"><div className="card-header"><h2 className="card-title">All Volunteers ({rows.length})</h2></div>
         <DataTable columns={cols} rows={rows} rowKey={v => v.id} onRowClick={v => { setSelId(v.id); setSub(SUB[0]); }} emptyTitle="No volunteers found" /></div>
-      <DetailDrawer open={!!sel} onClose={() => setSelId(null)} title={sel?.name ?? ''} subtitle={sel ? `${sel.id} · joined ${sel.joined}` : ''} accent={ACCENT.volunteer}>
+      <DetailDrawer open={!!sel} onClose={() => setSelId(null)} title={sel?.name ?? ''} subtitle={sel ? `${sel.displayId} · joined ${sel.joined}` : ''} accent={ACCENT.volunteer}>
         {sel && (<>
           <SubTabs tabs={SUB} active={sub} onChange={setSub} accent={ACCENT.volunteer} />
           {sub === 'Personal Details' && <InfoGrid items={[['Name', sel.name], ['Age', sel.age], ['City', sel.city], ['Status', <StatusBadge key="s" status={sel.status} />], ['Hours contributed', sel.hours], ['Rating', sel.rating.toFixed(1)]]} />}

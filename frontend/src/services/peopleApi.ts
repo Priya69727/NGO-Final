@@ -133,8 +133,83 @@ export interface StaffAttendanceRecord {
   checkIn?: string | null;
   checkOut?: string | null;
   status: 'Present' | 'Absent' | 'Half Day' | 'Late' | 'Leave' | 'Holiday';
+  isLate?: boolean;
+  checkInLatitude?: number | null;
+  checkInLongitude?: number | null;
+  checkInLocation?: string;
+  checkOutLatitude?: number | null;
+  checkOutLongitude?: number | null;
+  checkOutLocation?: string;
+  hoursWorked?: number;
+  attendanceMode?: 'Office' | 'Field Visit';
+  clientOrganization?: string;
+  visitPurpose?: string;
+  visitPhotoUrl?: string | null;
+  dailyReport?: string;
   notes?: string;
   createdAt?: string;
+}
+
+export interface MyAttendanceRecord {
+  id: string;
+  checkIn?: string | null;
+  checkOut?: string | null;
+  status: StaffAttendanceRecord['status'];
+  isLate?: boolean;
+  checkInLatitude?: number | null;
+  checkInLongitude?: number | null;
+  checkInLocation?: string;
+  checkOutLatitude?: number | null;
+  checkOutLongitude?: number | null;
+  checkOutLocation?: string;
+  hoursWorked?: number;
+  attendanceMode?: 'Office' | 'Field Visit';
+  clientOrganization?: string;
+  visitPurpose?: string;
+  visitPhotoUrl?: string | null;
+  dailyReport?: string;
+}
+
+export interface MyAttendanceSnapshot {
+  personType: 'Employee' | 'Intern';
+  personId: string;
+  personName: string;
+  attendanceDate: string;
+  isWorkingDay: boolean;
+  nonWorkingReason: string | null;
+  record: MyAttendanceRecord | null;
+  monthlySummary: MyAttendanceMonthlySummary;
+}
+
+export interface MyAttendanceMonthlySummary {
+  month: string;
+  workingDaysElapsed: number;
+  presentDays: number;
+  lateDays: number;
+  halfDays: number;
+  leaveDays: number;
+  absentDays: number;
+  unmarkedDays: number;
+  attendanceRate: number;
+}
+
+export interface MyPeopleProfile {
+  personType: 'Employee' | 'Intern';
+  fullName: string;
+  email: string;
+  status?: string | null;
+  employeeCode?: string | null;
+  jobTitle?: string | null;
+  employmentType?: string | null;
+  internCode?: string | null;
+  projectName?: string | null;
+  startsOn?: string | null;
+  endsOn?: string | null;
+  departmentName?: string | null;
+  mentorName?: string | null;
+  certificateStatus?: string | null;
+  mentorFeedback?: Array<{ id: string; feedbackDate: string; rating?: number | null; feedback: string }>;
+  internTasks?: Array<{ id: string; title: string; projectName?: string; status: string; dueDate?: string | null; description?: string }>;
 }
 
 export interface StaffLeaveApplication {
@@ -151,6 +226,41 @@ export interface StaffLeaveApplication {
   daysCount?: number;
   createdAt?: string;
   updatedAt?: string;
+}
+
+export interface InternLeaveApplication {
+  id: string;
+  internId: string;
+  leaveType: string;
+  startsOn: string;
+  endsOn: string;
+  reason: string;
+  status: 'Pending' | 'Approved' | 'Rejected' | 'Cancelled';
+  reviewedBy?: string | null;
+  reviewedAt?: string | null;
+  decisionNotes?: string;
+  daysCount?: number;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface MyLeaveApplication {
+  id: string;
+  leaveType: string;
+  startsOn: string;
+  endsOn: string;
+  reason: string;
+  status: 'Pending' | 'Approved' | 'Rejected' | 'Cancelled';
+  daysCount: number;
+  decisionNotes?: string;
+  createdAt?: string;
+}
+
+export interface SelfLeaveSubmission {
+  leaveType: string;
+  startsOn: string;
+  endsOn: string;
+  reason: string;
 }
 
 export interface StaffPerformanceReview {
@@ -185,6 +295,8 @@ export interface StaffPayrollRecord {
   totalPresentDays?: number;
   approvedLeaveDays?: number;
   unauthorizedAbsentDays?: number;
+  halfDayCount?: number;
+  halfDayDeduction?: number;
   perDaySalary?: number;
   totalSalaryDeduction?: number;
   notes?: string;
@@ -257,6 +369,21 @@ export interface InternAttendanceRecord {
   internId: string;
   attendanceDate: string;
   status: 'Present' | 'Absent' | 'Half Day' | 'Late' | 'Leave' | 'Holiday';
+  checkIn?: string | null;
+  checkOut?: string | null;
+  isLate?: boolean;
+  checkInLatitude?: number | null;
+  checkInLongitude?: number | null;
+  checkInLocation?: string;
+  checkOutLatitude?: number | null;
+  checkOutLongitude?: number | null;
+  checkOutLocation?: string;
+  hoursWorked?: number;
+  attendanceMode?: 'Office' | 'Field Visit';
+  clientOrganization?: string;
+  visitPurpose?: string;
+  visitPhotoUrl?: string | null;
+  dailyReport?: string;
   note?: string;
   createdAt?: string;
 }
@@ -469,11 +596,38 @@ export const peopleApi = {
   getStaffAttendance: (params: Record<string, any> = {}) => apiList<StaffAttendanceRecord>('staff-attendance', { limit: 200, ...params }),
   recordStaffAttendance: (data: Partial<StaffAttendanceRecord>) => apiCreate<StaffAttendanceRecord>('staff-attendance', data),
   updateStaffAttendance: (id: string, data: Partial<StaffAttendanceRecord>) => apiUpdate<StaffAttendanceRecord>('staff-attendance', id, data),
+  getMyAttendance: () => apiRequest<MyAttendanceSnapshot>('/people/my-attendance'),
+  getMyPeopleProfile: () => apiRequest<MyPeopleProfile>('/people/my-profile'),
+  getMyLeaveApplications: () => apiRequest<{ items: MyLeaveApplication[]; total: number }>('/people/my-leave-applications'),
+  submitMyLeaveApplication: (data: SelfLeaveSubmission) =>
+    apiRequest<MyLeaveApplication>('/people/my-leave-applications', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+  checkInMyAttendance: (data: {
+    latitude?: number;
+    longitude?: number;
+    mode: 'Office' | 'Field Visit';
+    clientOrganization?: string;
+    visitPurpose?: string;
+    visitPhotoUrl?: string;
+    dailyReport?: string;
+  }) => apiRequest<{ recordId: string; checkIn: string; status: StaffAttendanceRecord['status']; isLate: boolean }>(
+    '/people/my-attendance/check-in',
+    { method: 'POST', body: JSON.stringify(data) },
+  ),
+  checkOutMyAttendance: (data: { latitude?: number; longitude?: number }) =>
+    apiRequest<{ recordId: string; checkOut: string; hoursWorked: number; status: StaffAttendanceRecord['status'] }>(
+      '/people/my-attendance/check-out',
+      { method: 'POST', body: JSON.stringify(data) },
+    ),
 
   // Staff Leaves
   getStaffLeaves: (params: Record<string, any> = {}) => apiList<StaffLeaveApplication>('staff-leave-applications', { limit: 200, ...params }),
   submitStaffLeave: (data: Partial<StaffLeaveApplication>) => apiCreate<StaffLeaveApplication>('staff-leave-applications', data),
   updateStaffLeave: (id: string, data: Partial<StaffLeaveApplication>) => apiUpdate<StaffLeaveApplication>('staff-leave-applications', id, data),
+  getInternLeaves: (params: Record<string, any> = {}) => apiList<InternLeaveApplication>('intern-leave-applications', { limit: 200, ...params }),
+  updateInternLeave: (id: string, data: Partial<InternLeaveApplication>) => apiUpdate<InternLeaveApplication>('intern-leave-applications', id, data),
 
   // Staff Performance
   getStaffPerformance: (params: Record<string, any> = {}) => apiList<StaffPerformanceReview>('staff-performance-reviews', { limit: 200, ...params }),
@@ -492,6 +646,8 @@ export const peopleApi = {
       totalPresentDays: number;
       approvedLeaveDays: number;
       unauthorizedAbsentDays: number;
+      halfDayCount: number;
+      halfDayDeduction: number;
       perDaySalary: number;
       totalSalaryDeduction: number;
       finalNetSalary: number;

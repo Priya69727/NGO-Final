@@ -19,9 +19,13 @@ UI_URL = "http://localhost:5174"
 CREDS = [
     ("Admin", "admin@hopefoundation.org", "Admin@Hope2026"),
     ("Project Manager", "manager@hopefoundation.org", "Manager@Hope2026"),
+    ("HR", "hr@hopefoundation.org", "HR@Hope2026"),
     ("Staff", "staff@hopefoundation.org", "Staff@Hope2026"),
+    ("Employee", "employee@hopefoundation.org", "Employee@Hope2026"),
+    ("Intern", "intern@hopefoundation.org", "Intern@Hope2026"),
     ("Volunteer", "volunteer@hopefoundation.org", "Volunteer@Hope2026"),
     ("Board", "board@hopefoundation.org", "Board@Hope2026"),
+    ("Member", "member@hopefoundation.org", "Member@Hope2026"),
 ]
 
 

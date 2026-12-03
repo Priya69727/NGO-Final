@@ -1,11 +1,11 @@
 import { Link } from 'react-router-dom';
-import { Briefcase, CalendarDays, ClipboardList, GraduationCap, UserCheck, ArrowRight, Sparkles, ShieldCheck, type LucideIcon } from 'lucide-react';
+import { Briefcase, CalendarDays, GraduationCap, UserCheck, ArrowRight, Sparkles, ShieldCheck, type LucideIcon } from 'lucide-react';
 import { ACCENT } from '../../components/people';
 
 const MODULES: { to: string; title: string; desc: string; color: string; Icon: LucideIcon; tabs: string[] }[] = [
-  { to: '/people-management/hr', title: 'HR Management', desc: 'Employees, departments, requirements, attendance & performance.', color: ACCENT.hr, Icon: Briefcase, tabs: ['Dashboard', 'Departments', 'Employees', 'Requirements', 'Attendance & Leave', 'Performance', 'Reports'] },
-  { to: '/people-management/interns', title: 'Intern Management', desc: 'Applications pipeline, internship work, feedback & certificates.', color: ACCENT.intern, Icon: GraduationCap, tabs: ['Dashboard', 'Applications', 'Intern List', 'Internship Work', 'Attendance & Feedback', 'Completion & Certificate', 'Reports'] },
-  { to: '/people-management/volunteers', title: 'Volunteer Management', desc: 'Applications, assignments, availability, attendance & recognition.', color: ACCENT.volunteer, Icon: UserCheck, tabs: ['Dashboard', 'Applications', 'Volunteer List', 'Assignments', 'Skills & Availability', 'Attendance', 'Performance & Feedback', 'Certificates & Recognition', 'Reports'] },
+  { to: '/people-management/hr', title: 'HR & Staff', desc: 'Manage employees, departments, recruitment, leave, performance, and payroll.', color: ACCENT.hr, Icon: Briefcase, tabs: ['Dashboard', 'Employees', 'Departments', 'Recruitment', 'Leave', 'Payroll'] },
+  { to: '/people-management/interns', title: 'Intern Management', desc: 'Manage applications, internship work, mentor feedback, and completion records.', color: ACCENT.intern, Icon: GraduationCap, tabs: ['Applications', 'Intern List', 'Internship Work', 'Mentor Feedback', 'Certificates'] },
+  { to: '/people-management/volunteers', title: 'Volunteer Management', desc: 'Manage applications, assignments, skills, performance, and recognition.', color: ACCENT.volunteer, Icon: UserCheck, tabs: ['Applications', 'Volunteer List', 'Assignments', 'Skills', 'Performance', 'Recognition'] },
 ];
 
 export default function PeopleIndex() {
@@ -54,21 +54,16 @@ export default function PeopleIndex() {
             </span>
           </Link>))}
       </div>
-      <section>
-        <div className="mb-3 flex items-end justify-between gap-3"><div><h2 className="text-xl font-black tracking-tight text-slate-900">Shared workforce tools</h2><p className="mt-1 text-sm text-slate-500">See schedules and responsibilities across all People teams.</p></div><ClipboardList size={22} className="text-teal-700" /></div>
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-          {[
-            { to: '/people-management/calendar', title: 'People calendar', detail: 'Tasks, deadlines, attendance, interviews, and events.', Icon: CalendarDays },
-            { to: '/people-management/tasks', title: 'Task tracking', detail: 'Assign and follow work across the organization.', Icon: ClipboardList },
-            { to: '/people-management/attendance', title: 'Attendance overview', detail: 'Review records and identify missing entries.', Icon: UserCheck },
-          ].map(({ to, title, detail, Icon }) => (
-            <Link key={to} to={to} className="people-overview-tool-card card group flex items-start gap-3 p-4 transition hover:-translate-y-0.5">
-              <span className="rounded-xl bg-teal-50 p-2.5 text-teal-800 shadow-sm"><Icon size={18} /></span>
-              <span className="min-w-0 flex-1"><span className="block font-bold text-slate-800">{title}</span><span className="mt-1 block text-xs leading-5 text-slate-500">{detail}</span></span>
-              <ArrowRight size={15} className="mt-1 text-slate-400 transition-transform group-hover:translate-x-1" />
-            </Link>
-          ))}
-        </div>
+      <section className="card overflow-hidden border border-teal-100">
+        <Link to="/people-management/workspace" className="group flex flex-wrap items-center gap-4 p-5 transition hover:bg-teal-50/60 sm:p-6">
+          <span className="rounded-2xl bg-teal-50 p-3 text-teal-800"><CalendarDays size={22} /></span>
+          <span className="min-w-0 flex-1">
+            <span className="block text-[10px] font-bold uppercase tracking-[0.16em] text-teal-700">One shared workforce workspace</span>
+            <span className="mt-1 block text-lg font-black text-slate-900">Schedule, tasks & attendance</span>
+            <span className="mt-1 block text-sm text-slate-500">Review team schedules, assigned work, and all attendance records from one place.</span>
+          </span>
+          <ArrowRight size={19} className="text-teal-700 transition-transform group-hover:translate-x-1" />
+        </Link>
       </section>
     </div>
   );

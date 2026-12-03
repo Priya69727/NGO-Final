@@ -37,9 +37,10 @@ def test_admin_can_list_users_and_assign_a_role(client, db_session_factory):
     assert users.status_code == 200
     assert {user["email"] for user in users.json()} == {"office-admin@example.org", "colleague@example.org"}
 
-    response = client.patch(f"/api/admin/users/{user_id}/role", json={"role": "Member"})
-    assert response.status_code == 200
-    assert response.json()["role"] == "Member"
+    for role in ("HR", "Employee", "Intern", "Member"):
+        response = client.patch(f"/api/admin/users/{user_id}/role", json={"role": role})
+        assert response.status_code == 200
+        assert response.json()["role"] == role
 
     with db_session_factory() as db:
         assert db.get(User, user_id).role == "Member"

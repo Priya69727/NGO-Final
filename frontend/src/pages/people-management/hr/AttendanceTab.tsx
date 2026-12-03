@@ -1,17 +1,41 @@
 import { useEffect, useState } from 'react';
-import { CalendarCheck, Check, Plus, X, AlertCircle, CheckCircle2, RefreshCw, Clock } from 'lucide-react';
+import { CalendarCheck, Check, Clock3, MapPin, Plus, X, AlertCircle, CheckCircle2, RefreshCw } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { useAuth } from '../../../context/AuthContext';
 import { Avatar, DataTable, FilterBar, Modal, SelectField, StatusBadge, TextAreaField, TextField, ACCENT, type Column } from '../../../components/people';
 import AttendanceCalendar from './AttendanceCalendar';
-import { peopleApi, type StaffProfile, type StaffAttendanceRecord, type StaffLeaveApplication } from '../../../services/peopleApi';
+import {
+  peopleApi,
+  type InternLeaveApplication,
+  type InternProfile,
+  type StaffProfile,
+  type StaffAttendanceRecord,
+  type StaffLeaveApplication,
+} from '../../../services/peopleApi';
 
 interface Props {
   employees: StaffProfile[];
   onRefreshStats?: () => void;
+  leaveOnly?: boolean;
 }
 
-export default function AttendanceTab({ employees, onRefreshStats }: Props) {
+function formatAttendanceTime(value?: string | null) {
+  return value
+    ? new Date(value).toLocaleTimeString('en-IN', {
+        timeZone: 'Asia/Kolkata',
+        hour: '2-digit',
+        minute: '2-digit',
+      })
+    : '—';
+}
+
+export default function AttendanceTab({ employees, onRefreshStats, leaveOnly = false }: Props) {
+  const { user } = useAuth();
+  const canReviewLeaves = user?.role === 'Admin' || user?.role === 'HR';
   const [attendanceRecords, setAttendanceRecords] = useState<StaffAttendanceRecord[]>([]);
   const [leaves, setLeaves] = useState<StaffLeaveApplication[]>([]);
+  const [internLeaves, setInternLeaves] = useState<InternLeaveApplication[]>([]);
+  const [interns, setInterns] = useState<InternProfile[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notification, setNotification] = useState<string | null>(null);
@@ -42,12 +66,18 @@ export default function AttendanceTab({ employees, onRefreshStats }: Props) {
     setLoading(true);
     setError(null);
     try {
-      const [attRes, leavesRes] = await Promise.all([
-        peopleApi.getStaffAttendance({ limit: 100 }),
+      const [leavesRes, internLeavesRes, internProfilesRes] = await Promise.all([
         peopleApi.getStaffLeaves({ limit: 100 }),
+        peopleApi.getInternLeaves({ limit: 100 }),
+        peopleApi.getInternProfiles({ limit: 200 }),
       ]);
-      setAttendanceRecords(attRes.items);
       setLeaves(leavesRes.items);
+      setInternLeaves(internLeavesRes.items);
+      setInterns(internProfilesRes.items);
+      if (!leaveOnly) {
+        const attRes = await peopleApi.getStaffAttendance({ limit: 100 });
+        setAttendanceRecords(attRes.items);
+      }
     } catch (err: any) {
       setError(err?.message || 'Failed to load attendance and leave records.');
     } finally {
@@ -183,7 +213,23 @@ export default function AttendanceTab({ employees, onRefreshStats }: Props) {
     }
   };
 
+  const handleInternLeaveDecision = async (leaveId: string, decision: 'Approved' | 'Rejected') => {
+    try {
+      const updated = await peopleApi.updateInternLeave(leaveId, {
+        status: decision,
+        decisionNotes: `Marked ${decision} by HR on ${new Date().toLocaleDateString()}`,
+        reviewedAt: new Date().toISOString(),
+      });
+      setInternLeaves(prev => prev.map(leave => leave.id === leaveId ? updated : leave));
+      showNotice(`Intern leave request marked as ${decision}.`);
+      if (onRefreshStats) onRefreshStats();
+    } catch (err: any) {
+      alert(err?.message || 'Failed to update intern leave request.');
+    }
+  };
+
   const staffMap = new Map(employees.map(e => [e.id, e]));
+  const internMap = new Map(interns.map(intern => [intern.id, intern]));
 
   const filteredAttendance = attendanceRecords.filter(r => {
     const staff = staffMap.get(r.staffId);
@@ -215,6 +261,45 @@ export default function AttendanceTab({ employees, onRefreshStats }: Props) {
     {
       header: 'Status',
       render: r => <StatusBadge status={r.status} />,
+    },
+    {
+      header: 'Check-in / out',
+      render: r => (
+        <div className="text-xs text-slate-600 dark:text-slate-300">
+          <div><span className="text-slate-400">In</span> {formatAttendanceTime(r.checkIn)}</div>
+          <div><span className="text-slate-400">Out</span> {formatAttendanceTime(r.checkOut)}</div>
+          {r.hoursWorked != null && Number(r.hoursWorked) > 0 && (
+            <div className="mt-1 font-semibold text-slate-700 dark:text-slate-200">{Number(r.hoursWorked).toFixed(2)} hours</div>
+          )}
+        </div>
+      ),
+    },
+    {
+      header: 'Location / Visit',
+      render: r => {
+        const mapUrl = r.checkInLatitude != null && r.checkInLongitude != null
+          ? `https://maps.google.com/?q=${r.checkInLatitude},${r.checkInLongitude}`
+          : undefined;
+        return (
+          <div className="max-w-64 space-y-1 text-xs text-slate-600 dark:text-slate-300">
+            {mapUrl && (
+              <a href={mapUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 font-semibold text-teal-700 hover:underline">
+                <MapPin size={12} /> Check-in GPS
+              </a>
+            )}
+            {r.attendanceMode === 'Field Visit' && (
+              <>
+                <div className="font-semibold text-slate-800 dark:text-slate-100">{r.clientOrganization || 'Field visit'}</div>
+                {r.visitPurpose && <div>{r.visitPurpose}</div>}
+                {r.dailyReport && <details className="cursor-pointer"><summary className="font-semibold text-teal-700">Daily report</summary><p className="mt-1 whitespace-pre-wrap">{r.dailyReport}</p></details>}
+                {r.visitPhotoUrl && <a href={r.visitPhotoUrl} target="_blank" rel="noreferrer" className="font-semibold text-teal-700 hover:underline">View visit photo</a>}
+              </>
+            )}
+            {!mapUrl && r.attendanceMode === 'Office' && r.checkIn && <span>Office check-in</span>}
+            {!mapUrl && !r.attendanceMode && <span>Manual entry</span>}
+          </div>
+        );
+      },
     },
     {
       header: 'Notes / Remarks',
@@ -260,7 +345,7 @@ export default function AttendanceTab({ employees, onRefreshStats }: Props) {
     {
       header: 'Action',
       render: l =>
-        l.status === 'Pending' ? (
+        canReviewLeaves && l.status === 'Pending' ? (
           <div className="flex items-center gap-1.5" onClick={e => e.stopPropagation()}>
             <button
               className="p-1 rounded bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 transition-colors"
@@ -284,6 +369,59 @@ export default function AttendanceTab({ employees, onRefreshStats }: Props) {
     },
   ];
 
+  const internLeaveCols: Column<InternLeaveApplication>[] = [
+    {
+      header: 'Intern',
+      render: leave => {
+        const intern = internMap.get(leave.internId);
+        return (
+          <div className="flex items-center gap-2">
+            <Avatar name={intern?.fullName || 'Intern'} color={ACCENT.intern} size={28} />
+            <span className="font-semibold text-slate-800 dark:text-slate-100">{intern?.fullName || leave.internId}</span>
+          </div>
+        );
+      },
+    },
+    {
+      header: 'Leave Type',
+      render: leave => <span className="badge badge-teal font-medium">{leave.leaveType}</span>,
+    },
+    {
+      header: 'Duration',
+      render: leave => <span className="text-xs text-slate-600 dark:text-slate-300">{leave.startsOn} &rarr; {leave.endsOn} ({leave.daysCount ?? 1}d)</span>,
+    },
+    {
+      header: 'Reason',
+      render: leave => <span className="text-xs text-slate-600 dark:text-slate-400 line-clamp-1 italic">{leave.reason}</span>,
+    },
+    {
+      header: 'Status',
+      render: leave => <StatusBadge status={leave.status} />,
+    },
+    {
+      header: 'Action',
+      render: leave => canReviewLeaves && leave.status === 'Pending' ? (
+        <div className="flex items-center gap-1.5" onClick={event => event.stopPropagation()}>
+          <button
+            className="p-1 rounded bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 transition-colors"
+            title="Approve intern leave"
+            onClick={() => handleInternLeaveDecision(leave.id, 'Approved')}
+          >
+            <Check size={14} />
+          </button>
+          <button
+            className="people-close-button"
+            aria-label="Reject intern leave"
+            title="Reject intern leave"
+            onClick={() => handleInternLeaveDecision(leave.id, 'Rejected')}
+          >
+            <X size={18} />
+          </button>
+        </div>
+      ) : <span className="text-xs text-slate-400">—</span>,
+    },
+  ];
+
   return (
     <div className="flex flex-col gap-5">
       {notification && (
@@ -303,18 +441,32 @@ export default function AttendanceTab({ employees, onRefreshStats }: Props) {
         </div>
       )}
 
-      <AttendanceCalendar employees={employees} attendanceRecords={attendanceRecords} leaves={leaves} />
+      {leaveOnly && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-teal-100 bg-teal-50 p-4">
+          <div>
+            <p className="text-sm font-bold text-teal-950">Attendance is managed in one shared workspace</p>
+            <p className="mt-1 text-xs text-teal-900/75">Employee, intern, and volunteer check-ins are reviewed together.</p>
+          </div>
+          <Link to="/people-management/workspace?view=attendance" className="btn-secondary text-xs py-1.5">
+            Open workforce attendance
+          </Link>
+        </div>
+      )}
+
+      {!leaveOnly && <AttendanceCalendar employees={employees} attendanceRecords={attendanceRecords} leaves={leaves} />}
 
       {/* Leave Requests Card */}
       <div className="card overflow-hidden">
         <div className="card-header flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <h2 className="card-title">Leave Applications ({leaves.length})</h2>
-            <span className="badge badge-yellow">{leaves.filter(l => l.status === 'Pending').length} Pending</span>
+            <h2 className="card-title">Leave Applications ({leaves.length + internLeaves.length})</h2>
+            <span className="badge badge-yellow">{[...leaves, ...internLeaves].filter(l => l.status === 'Pending').length} Pending</span>
           </div>
-          <button className="btn-primary text-xs py-1.5" onClick={() => setLeaveOpen(true)}>
-            <Plus size={13} /> Submit Leave Request
-          </button>
+          {canReviewLeaves && (
+            <button className="btn-primary text-xs py-1.5" onClick={() => setLeaveOpen(true)}>
+              <Plus size={13} /> Submit Leave Request
+            </button>
+          )}
         </div>
         <DataTable
           columns={leaveCols}
@@ -324,16 +476,31 @@ export default function AttendanceTab({ employees, onRefreshStats }: Props) {
         />
       </div>
 
-      {/* Attendance Log Card */}
       <div className="card overflow-hidden">
+        <div className="card-header">
+          <h2 className="card-title">Intern Leave Applications ({internLeaves.length})</h2>
+          <span className="text-xs text-slate-500">Unpaid leave requests do not affect stipend</span>
+        </div>
+        <DataTable
+          columns={internLeaveCols}
+          rows={internLeaves}
+          rowKey={leave => leave.id}
+          emptyTitle="No intern leave applications"
+        />
+      </div>
+
+      {/* Attendance Log Card */}
+      {!leaveOnly && <div className="card overflow-hidden">
         <div className="card-header flex items-center justify-between">
           <div>
             <h2 className="card-title">Attendance Log ({filteredAttendance.length})</h2>
             <p className="text-xs text-slate-500 mt-0.5">Persisted employee daily attendance</p>
           </div>
-          <button className="btn-primary text-xs py-1.5" onClick={() => setAttendanceOpen(true)}>
-            <CalendarCheck size={14} /> Record Attendance
-          </button>
+          <div className="flex items-center gap-2">
+            <button className="btn-primary text-xs py-1.5" onClick={() => setAttendanceOpen(true)}>
+              <CalendarCheck size={14} /> Record Attendance
+            </button>
+          </div>
         </div>
         <div className="p-4 border-b border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-3">
           <div className="flex-1 min-w-[200px]">
@@ -366,10 +533,10 @@ export default function AttendanceTab({ employees, onRefreshStats }: Props) {
           rowKey={r => r.id}
           emptyTitle="No attendance records match your filter"
         />
-      </div>
+      </div>}
 
       {/* Record Attendance Modal */}
-      <Modal
+      {!leaveOnly && <Modal
         open={attendanceOpen}
         onClose={() => setAttendanceOpen(false)}
         title="Record Employee Attendance"
@@ -400,7 +567,7 @@ export default function AttendanceTab({ employees, onRefreshStats }: Props) {
           label="Status *"
           value={attendanceStatus}
           onChange={v => setAttendanceStatus(v as any)}
-          options={['Present', 'Absent', 'Late', 'Leave', 'Holiday']}
+          options={['Present', 'Absent', 'Half Day', 'Late', 'Leave', 'Holiday']}
         />
         <TextField
           label="Notes / Remarks"
@@ -409,7 +576,7 @@ export default function AttendanceTab({ employees, onRefreshStats }: Props) {
           placeholder="e.g. Field visit, Half-day morning"
           wide
         />
-      </Modal>
+      </Modal>}
 
       {/* Submit Leave Modal */}
       <Modal

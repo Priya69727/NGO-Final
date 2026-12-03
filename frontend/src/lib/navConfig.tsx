@@ -239,22 +239,12 @@ export const navConfig: NavItem[] = [
         icon: <UsersRound size={14} />,
       },
       {
-        label: "People Calendar",
-        path: "/people-management/calendar",
-        icon: <CalendarDays size={14} />,
-      },
-      {
-        label: "People Tasks",
-        path: "/people-management/tasks",
-        icon: <Check size={14} />,
-      },
-      {
-        label: "Attendance Overview",
-        path: "/people-management/attendance",
+        label: "Workforce workspace",
+        path: "/people-management/workspace",
         icon: <CalendarClock size={14} />,
       },
       {
-        label: "HR Management",
+        label: "HR & Staff",
         path: "/people-management/hr",
         icon: <Briefcase size={14} />,
       },

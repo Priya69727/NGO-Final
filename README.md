@@ -16,11 +16,15 @@ This starts PostgreSQL, creates the schema, runs migrations, seeds the demo acco
 |---|---|---|---|
 | Admin | admin@hopefoundation.org | Admin@Hope2026 | Everything: proposal approvals, project activation, user roles |
 | Project Manager | manager@hopefoundation.org | Manager@Hope2026 | Proposals, detailed planning, projects, events, people, reports |
+| HR | hr@hopefoundation.org | HR@Hope2026 | People operations, employee records, leave, attendance, payroll |
 | Staff | staff@hopefoundation.org | Staff@Hope2026 | Operations, donors, birthday module, communication, events, people |
+| Employee | employee@hopefoundation.org | Employee@Hope2026 | Own attendance, assigned tasks, and profile |
+| Intern | intern@hopefoundation.org | Intern@Hope2026 | Own internship details, attendance, assigned tasks, and mentor feedback |
 | Volunteer | volunteer@hopefoundation.org | Volunteer@Hope2026 | "My Workspace": own tasks and upcoming events |
 | Board | board@hopefoundation.org | Board@Hope2026 | "My Workspace": read-only events overview |
+| Member | member@hopefoundation.org | Member@Hope2026 | Access pending until an administrator assigns an operational role |
 
-The login page has one-click buttons for these accounts. Access is enforced in two places: the API (`backend/app/api`, per-resource role checks) and the UI (`frontend/src/lib/access.ts` drives route guards and the sidebar). Self-registered users get the `Member` role and see an "access pending" page until an Admin assigns a role. **These fixed credentials are for demos only. Remove them (`backend/scripts/seed_users.py`) before a real deployment.**
+The login page has one-click buttons for all nine roles. Access is enforced in two places: the API (`backend/app/api`, per-resource role checks) and the UI (`frontend/src/lib/access.ts` drives route guards and the sidebar). Self-registered users also get the `Member` role and see an "access pending" page until an Admin assigns a role. **These fixed credentials are for demos only. Remove them (`backend/scripts/seed_users.py`) before a real deployment.**
 
 NGO operations application with a React, TypeScript, and Vite frontend, a FastAPI backend, and PostgreSQL database scripts. The repository is organized into three application folders: `frontend/`, `backend/`, and `database/`.
 
@@ -51,7 +55,7 @@ Authentication is backed by the FastAPI service and PostgreSQL. Follow [backend/
 - Core operations: dashboard, projects, proposals, planning, events, beneficiaries, resources, occasions, engagement, outcomes, communications, reports, and administration.
 - Birthday Project: `/birthday-project/dashboard`, `/profiles`, `/occasions`, `/engagement`, `/outcomes`, `/departments`, `/reports`, and `/action-workspace`.
 - Donor Management: `/donor-management/admin/dashboard`, `/directory`, `/contributions`, `/campaigns`, `/communications`, `/followup`, and `/reports`.
-- People Management: `/people-management`, `/people-management/hr`, `/people-management/interns`, and `/people-management/volunteers`. HR manages shared tasks and public Job/Internship/Volunteer opportunities; volunteers can see only their assigned tasks and update status at `/people-management/tasks`. `/people-management/calendar` and `/people-management/attendance` provide the shared schedule and attendance workspaces. Published opportunities are publicly viewable at `/opportunities/:slug` and applications are saved to the corresponding HR, intern, or volunteer application records. Apply migration `0006_people_workspace` with `alembic upgrade head` before using these features.
+- People Management: `/people-management`, `/people-management/hr`, `/people-management/interns`, and `/people-management/volunteers`. Employees and interns can apply for leave from their profiles, track HR decisions, and see their month-to-date attendance summary. HR reviews leave requests from the attendance workspace; intern leave does not affect a stipend. HR manages shared tasks and public Job/Internship/Volunteer opportunities; volunteers can see only their assigned tasks and update status at `/people-management/tasks`. `/people-management/calendar` and `/people-management/attendance` provide the shared schedule and attendance workspaces. Published opportunities are publicly viewable at `/opportunities/:slug` and applications are saved to the corresponding HR, intern, or volunteer application records. Apply all migrations with `alembic upgrade head` before using these features.
 
 Project management routes include `/projects`, `/projects/create`, `/projects/planning`, `/projects/proposals`, `/projects/reports`, and `/projects/:id`.
 

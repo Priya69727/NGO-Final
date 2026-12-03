@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Award, CheckCircle2, AlertCircle, RefreshCw, Printer, FileText } from 'lucide-react';
 import { DataTable, DetailDrawer, Modal, SelectField, StatusBadge, TextAreaField, TextField, ACCENT, type Column } from '../../../components/people';
+import CertificateTemplate, { openCertificatePrint } from '../../../components/CertificateTemplate';
 import { peopleApi, type InternProfile, type InternCertificateRecord, type Department } from '../../../services/peopleApi';
 
 interface Props {
@@ -150,6 +151,20 @@ export default function CompletionTab({ interns, departments, onRefreshStats }: 
     }
   };
 
+  const printExistingCertificate = (intern: InternProfile) => {
+    const certificate = certificates.find(item => item.internId === intern.id);
+    const deptName = (intern.departmentId && deptMap.get(intern.departmentId)) || 'Hope Foundation Programs';
+    openCertificatePrint({
+      kind: 'internship',
+      recipientName: intern.fullName || intern.internCode || 'Intern',
+      department: deptName,
+      startDate: intern.startsOn || 'Program Start',
+      endDate: intern.endsOn || 'Program End',
+      issuedOn: certificate?.issuedOn || new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }),
+      certificateNumber: certificate?.certificateNumber,
+    });
+  };
+
   const handleGenerateCertificate = async (intern: InternProfile) => {
     setGenerating(true);
     try {
@@ -173,14 +188,15 @@ export default function CompletionTab({ interns, departments, onRefreshStats }: 
       onRefreshStats?.();
 
       // Open print preview
-      printCertificate(
-        intern.fullName || intern.internCode || 'Intern',
-        deptName,
-        intern.startsOn || 'Program Start',
-        intern.endsOn || todayStr,
-        certNum,
-        new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })
-      );
+      openCertificatePrint({
+        kind: 'internship',
+        recipientName: intern.fullName || intern.internCode || 'Intern',
+        department: deptName,
+        startDate: intern.startsOn || 'Program Start',
+        endDate: intern.endsOn || todayStr,
+        issuedOn: new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }),
+        certificateNumber: certNum,
+      });
     } catch (err: any) {
       setError(err?.message || 'Certificate generation failed.');
     } finally {
@@ -239,7 +255,7 @@ export default function CompletionTab({ interns, departments, onRefreshStats }: 
             </button>
           ) : (
             <button
-              onClick={() => void handleGenerateCertificate(i)}
+              onClick={() => i.certificateStatus === 'Generated' ? printExistingCertificate(i) : void handleGenerateCertificate(i)}
               disabled={generating}
               className="px-2.5 py-1 text-xs font-semibold rounded bg-amber-50 text-amber-800 hover:bg-amber-100 dark:bg-amber-950/40 dark:text-amber-300 flex items-center gap-1"
               title="Generate / Print Certificate"
@@ -339,6 +355,16 @@ export default function CompletionTab({ interns, departments, onRefreshStats }: 
                   </div>
                 )}
 
+                <CertificateTemplate
+                  kind="internship"
+                  recipientName={selectedIntern.fullName || selectedIntern.internCode || 'Intern'}
+                  department={(selectedIntern.departmentId && deptMap.get(selectedIntern.departmentId)) || 'Hope Foundation Programs'}
+                  startDate={selectedIntern.startsOn || 'Program Start'}
+                  endDate={selectedIntern.endsOn || 'Program End'}
+                  issuedOn={internCert?.issuedOn || new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })}
+                  certificateNumber={internCert?.certificateNumber}
+                />
+
                 <div className="pt-2 flex flex-col gap-2">
                   {selectedIntern.status !== 'Completed' ? (
                     <button
@@ -350,12 +376,12 @@ export default function CompletionTab({ interns, departments, onRefreshStats }: 
                     </button>
                   ) : (
                     <button
-                      onClick={() => void handleGenerateCertificate(selectedIntern)}
+                      onClick={() => internCert ? printExistingCertificate(selectedIntern) : void handleGenerateCertificate(selectedIntern)}
                       disabled={generating}
                       className="btn-primary w-full text-xs !py-2 flex items-center justify-center gap-1.5"
                     >
                       <Printer size={15} />
-                      <span>{generating ? 'Processing...' : 'Generate & Print Certificate'}</span>
+                      <span>{generating ? 'Processing...' : internCert ? 'Re-Print Certificate' : 'Generate & Print Certificate'}</span>
                     </button>
                   )}
                 </div>

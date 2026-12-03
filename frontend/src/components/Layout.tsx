@@ -17,8 +17,6 @@ import {
   RefreshCw,
   AlertCircle,
 } from "lucide-react"
-import logoUrl from "../assets/hope-logo.svg"
-import markUrl from "../assets/hope-mark.svg"
 import { useAuth } from "../context/AuthContext"
 import usePersistentState from "../hooks/usePersistentState"
 import { apiRequest } from "../services/apiClient"
@@ -315,7 +313,7 @@ export default function Layout() {
           }`}
         >
           <img
-            src={collapsed ? markUrl : logoUrl}
+            src="/hope-foundation-logo.png"
             alt="Hope Foundation"
             className={`${
               collapsed ? "h-10 w-10" : "h-[80px] w-full max-w-[200px]"
@@ -645,7 +643,7 @@ export default function Layout() {
               {notice}
             </div>
           )}
-          <ModuleFlow />
+          {!location.pathname.startsWith("/people-management") && <ModuleFlow />}
           <Outlet />
         </main>
         <ChartGradients />

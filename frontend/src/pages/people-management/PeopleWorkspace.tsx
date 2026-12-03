@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { CalendarDays, ChevronLeft, ChevronRight, Clock3, Filter, Plus, Search, Users, X } from 'lucide-react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { getProjects } from '../../services/projectApi';
@@ -13,6 +13,8 @@ import {
   type PeopleTask,
   type PeopleTaskPriority,
   type PeopleTaskStatus,
+  type MyPeopleProfile,
+  type MyLeaveApplication,
   type StaffAttendanceRecord,
   type StaffProfile,
   type InternAttendanceRecord,
@@ -21,6 +23,7 @@ import {
 } from '../../services/peopleApi';
 import { Modal, PageHeader, PageTabs, SelectField, TextAreaField, TextField, ACCENT } from '../../components/people';
 import type { Project } from '../../types/project';
+import MyAttendancePage from './MyAttendancePage';
 
 type ViewMode = 'month' | 'week' | 'day';
 type PersonOption = { id: string; type: PeopleAssigneeType; name: string; code?: string; departmentId?: string | null };
@@ -47,6 +50,8 @@ const startOfWeek = (date: Date) => shiftDate(date, -date.getDay());
 const days = (start: Date, count: number) => Array.from({ length: count }, (_, index) => shiftDate(start, index));
 const dateLabel = (value: string, options: Intl.DateTimeFormatOptions = { month: 'short', day: 'numeric' }) =>
   parseDate(value).toLocaleDateString(undefined, options);
+const timeLabel = (value: string) =>
+  new Date(value).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' });
 const peopleLabel = (person: PersonOption) => person.code ? `${person.code} - ${person.name}` : `${person.name} · ${person.type}`;
 const dateBetween = (date: string, from: string, to: string) => date.slice(0, 10) >= from && date.slice(0, 10) <= to;
 
@@ -54,10 +59,7 @@ function calendarEventClass(event: PeopleCalendarEvent) {
   if (event.eventType === 'Holiday') return 'border-rose-500 bg-rose-100 text-rose-900';
   if (event.eventType === 'Interview') return 'border-violet-500 bg-violet-100 text-violet-900';
   if (event.eventType === 'Attendance') {
-    if (event.status === 'Late') return 'border-amber-500 bg-amber-100 text-amber-900';
-    if (event.status === 'Absent') return 'border-rose-500 bg-rose-100 text-rose-900';
-    if (event.status === 'Leave' || event.status === 'Holiday') return 'border-orange-500 bg-orange-100 text-orange-900';
-    return 'border-emerald-500 bg-emerald-100 text-emerald-900';
+    return 'border-orange-500 bg-orange-100 text-orange-900';
   }
   if (event.eventType === 'Task') {
     return event.status === 'Overdue' ? 'border-rose-500 bg-rose-100 text-rose-900' : 'border-sky-500 bg-sky-100 text-sky-900';
@@ -267,7 +269,10 @@ function CalendarView() {
           departmentId: null,
           description: 'Common India public/corporate holiday',
         }));
-      setEvents([...calendar.items, ...holidays].sort((a, b) => a.startDate.localeCompare(b.startDate)));
+      const visibleEvents = calendar.items.filter(event =>
+        event.eventType !== 'Attendance' || event.status === 'Leave'
+      );
+      setEvents([...visibleEvents, ...holidays].sort((a, b) => a.startDate.localeCompare(b.startDate)));
       setDepartments(departmentResponse.items);
       setPeople([
         ...employeeResponse.items.map(person => ({ id: person.id, type: 'Employee' as const, name: person.fullName, code: person.employeeCode, departmentId: person.departmentId })),
@@ -300,7 +305,8 @@ function CalendarView() {
     return events.filter(event => {
       const start = event.startDate.slice(0, 10);
       const finish = (event.dueDate ?? event.startDate).slice(0, 10);
-      return event.eventType === 'Task' ? key >= start && key <= finish : key === start;
+      const spansDates = event.eventType === 'Task' || (event.eventType === 'Attendance' && event.status === 'Leave');
+      return spansDates ? key >= start && key <= finish : key === start;
     });
   };
   const eventTypes = [...new Set(events.map(event => event.eventType))].sort();
@@ -308,14 +314,14 @@ function CalendarView() {
   const monthSummary = useMemo(() => {
     const monthStart = localDateKey(new Date(anchor.getFullYear(), anchor.getMonth(), 1, 12));
     const monthEnd = localDateKey(new Date(anchor.getFullYear(), anchor.getMonth() + 1, 0, 12));
-    const monthEvents = events.filter(event => dateBetween(event.startDate, monthStart, monthEnd));
-    const attendance = monthEvents.filter(event => event.eventType === 'Attendance');
-    const late = attendance.filter(event => event.status === 'Late');
-    const leave = attendance.filter(event => event.status === 'Leave');
+    const monthEvents = events.filter(event => {
+      const startsOn = event.startDate.slice(0, 10);
+      const endsOn = (event.dueDate ?? event.startDate).slice(0, 10);
+      return startsOn <= monthEnd && endsOn >= monthStart;
+    });
+    const leave = monthEvents.filter(event => event.eventType === 'Attendance' && event.status === 'Leave');
     const uniquePeople = (items: PeopleCalendarEvent[]) => new Set(items.map(event => event.personId ?? event.assignedPerson ?? event.id)).size;
     return {
-      lateMarks: late.length,
-      latePeople: uniquePeople(late),
       leaveRecords: leave.length,
       leavePeople: uniquePeople(leave),
       interviews: monthEvents.filter(event => event.eventType === 'Interview').length,
@@ -326,7 +332,7 @@ function CalendarView() {
     ['border-teal-500 bg-teal-100', 'Event'],
     ['border-violet-500 bg-violet-100', 'Interview'],
     ['border-sky-500 bg-sky-100', 'Task'],
-    ['border-emerald-500 bg-emerald-100', 'Attendance'],
+    ['border-orange-500 bg-orange-100', 'People on leave'],
     ['border-amber-500 bg-amber-100', 'Deadline'],
   ];
 
@@ -339,7 +345,7 @@ function CalendarView() {
             <h2 className="text-2xl font-black tracking-tight text-slate-900">{heading}</h2>
             <span className="rounded-full bg-teal-50 px-2.5 py-1 text-[11px] font-bold text-teal-800">{events.length} scheduled items</span>
           </div>
-          <p className="mt-1 text-xs text-slate-500">Tasks, attendance, interviews, deadlines, and common India corporate holidays in one view.</p>
+          <p className="mt-1 text-xs text-slate-500">Tasks, people on leave, interviews, deadlines, and common India corporate holidays in one view.</p>
         </div>
         <div className="flex items-center gap-2">
           <button type="button" className="btn-secondary !px-3" onClick={() => setAnchor(new Date())}>Today</button>
@@ -473,15 +479,13 @@ function CalendarView() {
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-[#f4f8f6] px-4 py-3">
               <div>
                 <p className="text-xs font-bold uppercase tracking-[0.14em] text-teal-700">Monthly people summary</p>
-                <p className="mt-1 text-xs text-slate-500">Attendance and interview totals for {heading}.</p>
+                <p className="mt-1 text-xs text-slate-500">Leave and interview totals for {heading}.</p>
               </div>
               <span className="rounded-full bg-white px-2.5 py-1 text-[10px] font-bold text-slate-500 shadow-sm">{monthSummary.interviews} interviews</span>
             </div>
-            <div className="grid grid-cols-2 divide-x divide-y divide-slate-100 sm:grid-cols-4 sm:divide-y-0 lg:grid-cols-5">
+            <div className="grid grid-cols-1 divide-y divide-slate-100 sm:grid-cols-3 sm:divide-y-0">
               {[
-                { label: 'Late marks', value: monthSummary.lateMarks, detail: `${monthSummary.latePeople} ${monthSummary.latePeople === 1 ? 'person' : 'people'}`, tone: 'text-amber-700', border: 'border-amber-400' },
                 { label: 'Leave records', value: monthSummary.leaveRecords, detail: `${monthSummary.leavePeople} ${monthSummary.leavePeople === 1 ? 'person' : 'people'}`, tone: 'text-orange-700', border: 'border-orange-400' },
-                { label: 'People late', value: monthSummary.latePeople, detail: 'unique people', tone: 'text-rose-700', border: 'border-rose-400' },
                 { label: 'People on leave', value: monthSummary.leavePeople, detail: 'unique people', tone: 'text-violet-700', border: 'border-violet-400' },
                 { label: 'Interviews', value: monthSummary.interviews, detail: 'scheduled', tone: 'text-teal-700', border: 'border-teal-400' },
               ].map(metric => (
@@ -678,8 +682,8 @@ function AttendanceWorkspace() {
       ];
       setPeople(peopleList);
       setEntries([
-        ...staffAttendance.items.map(record => ({ id: record.id, personId: record.staffId, personType: 'Employee' as const, personName: getPersonName(record.staffId, 'Employee', peopleList), attendanceDate: record.attendanceDate, status: record.status, departmentId: peopleList.find(person => person.id === record.staffId && person.type === 'Employee')?.departmentId, record })),
-        ...internAttendance.items.map(record => ({ id: record.id, personId: record.internId, personType: 'Intern' as const, personName: getPersonName(record.internId, 'Intern', peopleList), attendanceDate: record.attendanceDate, status: record.status, departmentId: peopleList.find(person => person.id === record.internId && person.type === 'Intern')?.departmentId, record })),
+        ...staffAttendance.items.map(record => ({ id: record.id, personId: record.staffId, personType: 'Employee' as const, personName: getPersonName(record.staffId, 'Employee', peopleList), attendanceDate: record.attendanceDate, status: record.status, hours: record.hoursWorked, departmentId: peopleList.find(person => person.id === record.staffId && person.type === 'Employee')?.departmentId, record })),
+        ...internAttendance.items.map(record => ({ id: record.id, personId: record.internId, personType: 'Intern' as const, personName: getPersonName(record.internId, 'Intern', peopleList), attendanceDate: record.attendanceDate, status: record.status, hours: record.hoursWorked, departmentId: peopleList.find(person => person.id === record.internId && person.type === 'Intern')?.departmentId, record })),
         ...volunteerAttendance.items.map(record => ({ id: record.id, personId: record.volunteerId, personType: 'Volunteer' as const, personName: getPersonName(record.volunteerId, 'Volunteer', peopleList), attendanceDate: record.attendanceDate, status: record.status, hours: record.hours, record })),
       ]);
     } catch (loadError) {
@@ -767,9 +771,40 @@ function AttendanceWorkspace() {
       </section>
       <section className="card overflow-x-auto">
         {loading ? <p role="status" className="p-8 text-center text-sm text-slate-500">Loading attendance…</p> : filtered.length ? (
-          <table className="w-full min-w-[620px] text-left text-sm">
-            <thead className="bg-slate-50 text-[11px] uppercase tracking-wide text-slate-500"><tr>{['Date', 'Person', 'Role', 'Department', 'Status', 'Hours'].map(header => <th key={header} className="px-4 py-3">{header}</th>)}</tr></thead>
-            <tbody className="divide-y divide-slate-100">{filtered.map(entry => <tr key={`${entry.personType}:${entry.id}`} className="hover:bg-slate-50/70"><td className="px-4 py-3 font-medium text-slate-700">{dateLabel(entry.attendanceDate, { month: 'short', day: 'numeric', year: 'numeric' })}</td><td className="px-4 py-3 font-bold text-slate-800">{entry.personName}</td><td className="px-4 py-3 text-slate-600">{entry.personType}</td><td className="px-4 py-3 text-slate-600">{departmentsLabel(entry.departmentId, departments)}</td><td className="px-4 py-3"><span className="rounded-full bg-slate-100 px-2 py-1 text-xs font-bold text-slate-700">{entry.status}</span></td><td className="px-4 py-3 text-slate-600">{entry.hours ?? '—'}</td></tr>)}</tbody>
+          <table className="w-full min-w-[980px] text-left text-sm">
+            <thead className="bg-slate-50 text-[11px] uppercase tracking-wide text-slate-500"><tr>{['Date', 'Person', 'Role', 'Department', 'Check-in / out', 'Visit details', 'Status', 'Hours'].map(header => <th key={header} className="px-4 py-3">{header}</th>)}</tr></thead>
+            <tbody className="divide-y divide-slate-100">{filtered.map(entry => {
+              const timedRecord = 'checkIn' in entry.record ? entry.record : null;
+              const visitRecord = 'attendanceMode' in entry.record && entry.record.attendanceMode === 'Field Visit' ? entry.record : null;
+              return (
+                <tr key={`${entry.personType}:${entry.id}`} className="hover:bg-slate-50/70">
+                  <td className="px-4 py-3 font-medium text-slate-700">{dateLabel(entry.attendanceDate, { month: 'short', day: 'numeric', year: 'numeric' })}</td>
+                  <td className="px-4 py-3 font-bold text-slate-800">{entry.personName}</td>
+                  <td className="px-4 py-3 text-slate-600">{entry.personType}</td>
+                  <td className="px-4 py-3 text-slate-600">{departmentsLabel(entry.departmentId, departments)}</td>
+                  <td className="px-4 py-3 text-slate-600">
+                    {timedRecord?.checkIn ? timeLabel(timedRecord.checkIn) : '—'}
+                    {timedRecord?.checkOut ? ` – ${timeLabel(timedRecord.checkOut)}` : ''}
+                    {timedRecord?.checkInLocation && <span className="block text-xs text-slate-400">{timedRecord.checkInLocation}</span>}
+                  </td>
+                  <td className="px-4 py-3 text-slate-600">
+                    {visitRecord ? (
+                      <>
+                        <span className="block">{visitRecord.clientOrganization || 'Field visit'}{visitRecord.visitPurpose ? ` · ${visitRecord.visitPurpose}` : ''}</span>
+                        <span className="flex items-center gap-2 text-xs">
+                          {visitRecord.checkInLatitude != null && visitRecord.checkInLongitude != null && (
+                            <a className="font-semibold text-teal-700 hover:underline" href={`https://maps.google.com/?q=${visitRecord.checkInLatitude},${visitRecord.checkInLongitude}`} target="_blank" rel="noreferrer">GPS location</a>
+                          )}
+                          {visitRecord.visitPhotoUrl && <a className="font-semibold text-teal-700 hover:underline" href={visitRecord.visitPhotoUrl} target="_blank" rel="noreferrer">Visit photo</a>}
+                        </span>
+                      </>
+                    ) : '—'}
+                  </td>
+                  <td className="px-4 py-3"><span className="rounded-full bg-slate-100 px-2 py-1 text-xs font-bold text-slate-700">{entry.status}</span></td>
+                  <td className="px-4 py-3 text-slate-600">{entry.hours ?? '—'}</td>
+                </tr>
+              );
+            })}</tbody>
           </table>
         ) : <div className="p-10 text-center text-sm text-slate-500">No attendance records match this period and filter.</div>}
       </section>
@@ -784,25 +819,285 @@ function departmentsLabel(departmentId: string | null | undefined, departments: 
 export default function PeopleWorkspacePage() {
   const { user } = useAuth();
   const location = useLocation();
-  const navigate = useNavigate();
-  const participantView = user?.role === 'Volunteer';
-  const mode = location.pathname.endsWith('/tasks') ? 'tasks' : location.pathname.endsWith('/attendance') ? 'attendance' : 'calendar';
-  return (
-    <div className="flex flex-col gap-5">
-      <PageHeader title="People Workspace" subtitle="A live view of workforce schedules, task ownership, and attendance." />
-      <PageTabs
-        tabs={participantView ? [
-          { id: 'tasks', label: 'My tasks' },
-        ] : [
-          { id: 'calendar', label: 'Calendar' },
+  const [searchParams, setSearchParams] = useSearchParams();
+  const personalView = user?.role === 'Employee' || user?.role === 'Intern';
+  const participantView = personalView || user?.role === 'Volunteer';
+  const requestedView = searchParams.get('view');
+  const routeView = location.pathname.endsWith('/tasks')
+    ? 'tasks'
+    : location.pathname.endsWith('/attendance')
+      ? 'attendance'
+      : location.pathname.endsWith('/calendar')
+        ? 'calendar'
+        : null;
+  const defaultView = personalView ? 'attendance' : user?.role === 'Volunteer' ? 'tasks' : 'calendar';
+  const availableViews = personalView
+    ? ['attendance', 'tasks', 'profile']
+    : user?.role === 'Volunteer'
+      ? ['tasks']
+      : ['calendar', 'tasks', 'attendance'];
+  const mode = [requestedView, routeView, defaultView].find(
+    view => view && availableViews.includes(view),
+  ) ?? defaultView;
+  const tabs = personalView
+    ? [
+        { id: 'attendance', label: 'My attendance' },
+        { id: 'tasks', label: 'My tasks' },
+        { id: 'profile', label: 'My profile' },
+      ]
+    : user?.role === 'Volunteer'
+      ? [{ id: 'tasks', label: 'My tasks' }]
+      : [
+          { id: 'calendar', label: 'Schedule' },
           { id: 'tasks', label: 'Tasks' },
           { id: 'attendance', label: 'Attendance' },
-        ]}
-        active={mode}
-        onChange={tab => navigate(`/people-management/${tab}`)}
-        accent={ACCENT.hr}
+        ];
+  return (
+    <div className="flex flex-col gap-5">
+      <PageHeader
+        title={user?.role === 'Intern' ? 'Intern workspace' : user?.role === 'Employee' ? 'Employee workspace' : 'Workforce workspace'}
+        subtitle={personalView
+          ? 'Your attendance, assigned work, and personal details in one place.'
+          : user?.role === 'Volunteer'
+            ? 'Review and update your assigned tasks.'
+            : 'One schedule, task board, and attendance register for the whole team.'}
       />
-      {mode === 'calendar' ? <CalendarView /> : mode === 'tasks' ? <TaskManager participantView={participantView} /> : <AttendanceWorkspace />}
+      {user?.role !== 'Volunteer' && (
+        <PageTabs
+          tabs={tabs}
+          active={mode}
+          onChange={tab => setSearchParams({ view: tab })}
+          accent={ACCENT.hr}
+        />
+      )}
+      {mode === 'calendar'
+        ? <CalendarView />
+        : mode === 'tasks'
+          ? <TaskManager participantView={participantView} />
+          : mode === 'attendance'
+            ? personalView
+              ? <MyAttendancePage embedded />
+              : <AttendanceWorkspace />
+            : <MyProfileWorkspace />}
     </div>
+  );
+}
+
+function MyProfileWorkspace() {
+  const [profile, setProfile] = useState<MyPeopleProfile | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError('');
+    try {
+      setProfile(await peopleApi.getMyPeopleProfile());
+    } catch (loadError) {
+      setError(loadError instanceof Error ? loadError.message : 'Unable to load your profile.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => { void load(); }, [load]);
+
+  if (loading) return <div role="status" className="card p-8 text-sm text-slate-500">Loading your profile…</div>;
+  if (error) return <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">{error}<button onClick={() => void load()} className="ml-3 font-semibold underline">Retry</button></div>;
+  if (!profile) return null;
+
+  const details = profile.personType === 'Intern'
+    ? [
+        ['Intern ID', profile.internCode],
+        ['Mentor', profile.mentorName],
+        ['Department', profile.departmentName],
+        ['Project', profile.projectName],
+        ['Internship dates', [profile.startsOn, profile.endsOn].filter(Boolean).join(' – ')],
+        ['Certificate', profile.certificateStatus],
+      ]
+    : [
+        ['Employee ID', profile.employeeCode],
+        ['Position', profile.jobTitle],
+        ['Employment type', profile.employmentType],
+        ['Department', profile.departmentName],
+      ];
+
+  return (
+    <div className="grid gap-5 lg:grid-cols-[0.8fr_1.2fr]">
+      <section className="card p-5 sm:p-6">
+        <p className="text-xs font-bold uppercase tracking-[0.15em] text-teal-700">Personal record</p>
+        <h2 className="mt-2 text-xl font-black text-slate-900">{profile.fullName}</h2>
+        <p className="mt-1 text-sm text-slate-500">{profile.email}</p>
+        <span className="mt-4 inline-flex rounded-full bg-emerald-50 px-3 py-1 text-xs font-bold text-emerald-800">{profile.status || 'Active'}</span>
+        <dl className="mt-5 divide-y divide-slate-100">
+          {details.map(([label, value]) => value && (
+            <div key={label} className="flex items-start justify-between gap-4 py-2.5 text-sm">
+              <dt className="text-slate-500">{label}</dt>
+              <dd className="text-right font-semibold text-slate-800">{value}</dd>
+            </div>
+          ))}
+        </dl>
+      </section>
+
+      {profile.personType === 'Intern' && (
+        <div className="space-y-5">
+          <section className="card overflow-hidden">
+            <div className="card-header"><h3 className="card-title">Internship work</h3></div>
+            <div className="divide-y divide-slate-100">
+              {profile.internTasks?.length ? profile.internTasks.map(task => (
+                <div key={task.id} className="p-4">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <p className="font-bold text-slate-800">{task.title}</p>
+                    <span className="rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-bold text-slate-700">{task.status}</span>
+                  </div>
+                  <p className="mt-1 text-xs text-slate-500">{task.projectName || 'Internship project'}{task.dueDate ? ` · Due ${dateLabel(task.dueDate, { month: 'short', day: 'numeric', year: 'numeric' })}` : ''}</p>
+                  {task.description && <p className="mt-2 text-sm leading-5 text-slate-600">{task.description}</p>}
+                </div>
+              )) : <p className="p-5 text-sm text-slate-500">No internship work has been assigned yet.</p>}
+            </div>
+          </section>
+          <section className="card overflow-hidden">
+            <div className="card-header"><h3 className="card-title">Mentor feedback</h3></div>
+            <div className="divide-y divide-slate-100">
+              {profile.mentorFeedback?.length ? profile.mentorFeedback.map(item => (
+                <div key={item.id} className="p-4">
+                  <p className="text-xs font-semibold text-slate-500">{dateLabel(item.feedbackDate, { month: 'short', day: 'numeric', year: 'numeric' })}{item.rating != null ? ` · ${Number(item.rating).toFixed(1)}/5` : ''}</p>
+                  <p className="mt-1 whitespace-pre-wrap text-sm leading-5 text-slate-700">{item.feedback}</p>
+                </div>
+              )) : <p className="p-5 text-sm text-slate-500">No mentor feedback has been recorded yet.</p>}
+            </div>
+          </section>
+        </div>
+      )}
+      <MyLeaveApplications personType={profile.personType} />
+    </div>
+  );
+}
+
+function MyLeaveApplications({ personType }: { personType: MyPeopleProfile['personType'] }) {
+  const [applications, setApplications] = useState<MyLeaveApplication[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [leaveType, setLeaveType] = useState('Annual');
+  const [startsOn, setStartsOn] = useState('');
+  const [endsOn, setEndsOn] = useState('');
+  const [reason, setReason] = useState('');
+
+  const loadApplications = useCallback(async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const response = await peopleApi.getMyLeaveApplications();
+      setApplications(response.items);
+    } catch (loadError) {
+      setError(loadError instanceof Error ? loadError.message : 'Unable to load your leave applications.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => { void loadApplications(); }, [loadApplications]);
+
+  const submitApplication = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setError('');
+    setNotice('');
+    if (endsOn < startsOn) {
+      setError('End date cannot be earlier than start date.');
+      return;
+    }
+    setSaving(true);
+    try {
+      await peopleApi.submitMyLeaveApplication({ leaveType, startsOn, endsOn, reason: reason.trim() });
+      setStartsOn('');
+      setEndsOn('');
+      setReason('');
+      setNotice('Your leave application was sent to HR for approval.');
+      await loadApplications();
+    } catch (submitError) {
+      setError(submitError instanceof Error ? submitError.message : 'Unable to submit your leave application.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <section className="card overflow-hidden lg:col-span-2">
+      <div className="card-header">
+        <h3 className="card-title">Leave applications</h3>
+        <p className="mt-1 text-xs text-slate-500">Submit a request for HR review and track its status here.</p>
+      </div>
+      <div className="grid gap-5 p-4 sm:p-5 lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)]">
+        <form onSubmit={submitApplication} className="space-y-3">
+          <label className="block text-xs font-semibold text-slate-700">
+            Leave type
+            <select
+              value={leaveType}
+              onChange={event => setLeaveType(event.target.value)}
+              className="form-input mt-1.5 w-full"
+            >
+              {['Annual', 'Casual', 'Medical', 'Sick', 'Other'].map(option => <option key={option}>{option}</option>)}
+            </select>
+          </label>
+          <div className="grid grid-cols-2 gap-3">
+            <label className="block text-xs font-semibold text-slate-700">
+              From
+              <input required type="date" value={startsOn} onChange={event => setStartsOn(event.target.value)} className="form-input mt-1.5 w-full" />
+            </label>
+            <label className="block text-xs font-semibold text-slate-700">
+              To
+              <input required type="date" min={startsOn || undefined} value={endsOn} onChange={event => setEndsOn(event.target.value)} className="form-input mt-1.5 w-full" />
+            </label>
+          </div>
+          <label className="block text-xs font-semibold text-slate-700">
+            Reason
+            <textarea required maxLength={4000} rows={3} value={reason} onChange={event => setReason(event.target.value)} className="form-input mt-1.5 w-full resize-y" />
+          </label>
+          {error && <p role="alert" className="text-xs text-rose-700">{error}</p>}
+          {notice && <p role="status" className="text-xs font-semibold text-emerald-800">{notice}</p>}
+          <p className="text-[11px] leading-5 text-slate-500">
+            {personType === 'Intern'
+              ? 'HR must approve every request. Intern leave is recorded for review and does not reduce a stipend.'
+              : 'HR must approve every request. Approved employee leave is reflected in payroll according to policy.'}
+          </p>
+          <button type="submit" disabled={saving} className="btn-primary text-xs disabled:opacity-60">
+            {saving ? 'Submitting…' : 'Submit leave request'}
+          </button>
+        </form>
+
+        <div className="rounded-xl border border-slate-100">
+          <div className="border-b border-slate-100 px-4 py-3">
+            <p className="text-xs font-bold uppercase tracking-[0.12em] text-slate-500">Your requests</p>
+          </div>
+          {loading ? (
+            <p role="status" className="p-4 text-sm text-slate-500">Loading leave history…</p>
+          ) : applications.length ? (
+            <div className="divide-y divide-slate-100">
+              {applications.map(application => (
+                <article key={application.id} className="p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-sm font-bold text-slate-800">{application.leaveType}</p>
+                    <span className={`rounded-full px-2.5 py-1 text-[10px] font-bold ${
+                      application.status === 'Approved'
+                        ? 'bg-emerald-50 text-emerald-800'
+                        : application.status === 'Pending'
+                          ? 'bg-amber-50 text-amber-800'
+                          : 'bg-rose-50 text-rose-800'
+                    }`}>{application.status}</span>
+                  </div>
+                  <p className="mt-1 text-xs text-slate-500">{application.startsOn} → {application.endsOn} · {application.daysCount} working days</p>
+                  <p className="mt-2 whitespace-pre-wrap text-sm text-slate-600">{application.reason}</p>
+                  {application.decisionNotes && <p className="mt-2 text-xs text-slate-500">HR note: {application.decisionNotes}</p>}
+                </article>
+              ))}
+            </div>
+          ) : (
+            <p className="p-4 text-sm text-slate-500">You haven’t submitted a leave request yet.</p>
+          )}
+        </div>
+      </div>
+    </section>
   );
 }

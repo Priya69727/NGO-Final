@@ -1,5 +1,4 @@
 import type { ReactNode } from 'react';
-import logoUrl from '../assets/hope-logo.svg';
 
 export default function AuthShell({ title, subtitle, children }: { title: string; subtitle: string; children: ReactNode }) {
   return (
@@ -8,7 +7,7 @@ export default function AuthShell({ title, subtitle, children }: { title: string
         <div aria-hidden="true" className="pointer-events-none absolute -right-24 top-1/4 h-80 w-80 rounded-full border border-white/10" />
         <div aria-hidden="true" className="pointer-events-none absolute -right-12 top-[30%] h-56 w-56 rounded-full border border-white/10" />
         <div className="relative">
-          <img src={logoUrl} alt="Hope Foundation" className="h-auto max-h-24 w-56 object-contain object-left" />
+          <img src="/hope-foundation-logo.png" alt="Hope Foundation" className="h-auto max-h-24 w-56 object-contain object-left" />
         </div>
         <div className="relative hidden max-w-lg lg:block">
           <p className="mb-4 text-xs font-bold uppercase tracking-[0.16em]" style={{ color: '#51CBD0' }}>One mission. One workspace.</p>

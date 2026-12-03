@@ -54,7 +54,7 @@ class UserResponse(BaseModel):
 
 
 class AdminRoleUpdateRequest(BaseModel):
-    role: Literal["Admin", "Project Manager", "Staff", "Volunteer", "Board", "Member"]
+    role: Literal["Admin", "Project Manager", "HR", "Staff", "Employee", "Intern", "Volunteer", "Board", "Member"]
 
 
 class AuthResponse(BaseModel):

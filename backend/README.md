@@ -46,7 +46,7 @@ Use a URL-safe database password (or percent-encode special characters in it). G
 py -c "import secrets; print(secrets.token_urlsafe(48))"
 ```
 
-Copy the output into `JWT_SECRET` in `.env`. Keep this file private and never commit it. Apply the backend migrations and start FastAPI. `alembic upgrade head` adds the session and People Management tables and fields to the initialized schema; it does not replace or seed existing NGO records:
+Copy the output into `JWT_SECRET` in `.env`. Keep this file private and never commit it. Apply the backend migrations and start FastAPI. `alembic upgrade head` adds the session and People Management tables and fields, including intern leave applications, to the initialized schema; it does not replace or seed existing NGO records:
 
 ```powershell
 alembic upgrade head
@@ -78,7 +78,7 @@ Sign out and back in after changing the role. For later starts, start PostgreSQL
 ## API
 
 - Authentication: `POST /api/auth/register`, `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/auth/me`.
-- Administration: `GET /api/admin/users` lists accounts and `PATCH /api/admin/users/{user_id}/role` assigns one of the supported roles (`Admin`, `Project Manager`, `Staff`, `Volunteer`, `Board`, or `Member`). Both endpoints require Admin access. Administrators cannot change their own role or demote the last active administrator.
+- Administration: `GET /api/admin/users` lists accounts and `PATCH /api/admin/users/{user_id}/role` assigns one of the supported roles (`Admin`, `Project Manager`, `HR`, `Staff`, `Employee`, `Intern`, `Volunteer`, `Board`, or `Member`). Both endpoints require Admin access. Administrators cannot change their own role or demote the last active administrator.
 - Dashboard: `GET /api/dashboard` returns persisted project, donation, volunteer assignment, beneficiary, event, task, proposal, and campaign summaries for Admin, Project Manager, and Staff roles.
 - Feature modules are separated by page/domain in `app/api/`: `projects.py`, `beneficiaries.py`, `donors.py`, `events.py`, `people.py`, and `communications.py`. Each module owns its resource routes while sharing validation, persistence, and audit helpers from `records.py`. Authentication and administration remain in `auth.py` and `admin.py`.
 - Data resources: authenticated JSON endpoints at `/api/{resource}` and `/api/{resource}/{id}`. Supported resource names include `projects`, `proposals`, `tasks`, `milestones`, `expenses`, `beneficiaries`, `donors`, `campaigns`, `contributions`, `events`, `staff`, `volunteers`, `intern-applications`, `communications`, `resources`, and related project planning tables. See each feature module and `app/api/records.py` for resource routes and per-resource write roles.

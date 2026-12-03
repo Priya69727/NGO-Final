@@ -1,14 +1,15 @@
 import { useEffect, useState } from 'react';
-import { CalendarCheck, Star, Plus, CheckCircle2, AlertCircle, RefreshCw, Clock } from 'lucide-react';
+import { CalendarCheck, Star, Plus, CheckCircle2, AlertCircle, RefreshCw, Clock, MapPin, Camera } from 'lucide-react';
 import { Avatar, DataTable, Modal, ProgressBar, SelectField, StatusBadge, TextAreaField, TextField, ACCENT, type Column } from '../../../components/people';
 import { peopleApi, type InternProfile, type InternAttendanceRecord, type InternFeedbackRecord } from '../../../services/peopleApi';
 
 interface Props {
   interns: InternProfile[];
   onRefreshStats?: () => void;
+  showAttendance?: boolean;
 }
 
-export default function FeedbackTab({ interns, onRefreshStats }: Props) {
+export default function FeedbackTab({ interns, onRefreshStats, showAttendance = true }: Props) {
   const [attendanceRecords, setAttendanceRecords] = useState<InternAttendanceRecord[]>([]);
   const [feedbackRecords, setFeedbackRecords] = useState<InternFeedbackRecord[]>([]);
   const [loading, setLoading] = useState(true);
@@ -40,14 +41,16 @@ export default function FeedbackTab({ interns, onRefreshStats }: Props) {
     setLoading(true);
     setError(null);
     try {
-      const [attRes, fbRes] = await Promise.all([
-        peopleApi.getInternAttendance({ limit: 150 }),
-        peopleApi.getInternFeedback({ limit: 100 }),
-      ]);
-      setAttendanceRecords(attRes.items);
+      const fbRes = await peopleApi.getInternFeedback({ limit: 100 });
       setFeedbackRecords(fbRes.items);
+      if (showAttendance) {
+        const attRes = await peopleApi.getInternAttendance({ limit: 150 });
+        setAttendanceRecords(attRes.items);
+      } else {
+        setAttendanceRecords([]);
+      }
     } catch (err: any) {
-      setError(err?.message || 'Failed to load attendance and feedback.');
+      setError(err?.message || 'Failed to load intern records.');
     } finally {
       setLoading(false);
     }
@@ -126,9 +129,46 @@ export default function FeedbackTab({ interns, onRefreshStats }: Props) {
   const internFeedbackList = feedbackRecords.filter(f => f.internId === selectedInternId);
 
   // Calculate stats for current selected intern
-  const presentDays = internAttendance.filter(a => a.status === 'Present').length;
+  const presentDays = internAttendance.reduce(
+    (total, attendance) => total + (
+      attendance.status === 'Half Day'
+        ? 0.5
+        : attendance.status === 'Present' || attendance.status === 'Late'
+          ? 1
+          : 0
+    ),
+    0,
+  );
   const totalDays = internAttendance.length;
   const attPct = totalDays > 0 ? Math.round((presentDays / totalDays) * 100) : 100;
+
+  const attendanceColumn: Column<InternProfile> = {
+    header: 'Attendance Ratio',
+    render: i => {
+      const records = attendanceRecords.filter(a => a.internId === i.id);
+      const pres = records.reduce(
+        (total, attendance) => total + (
+          attendance.status === 'Half Day'
+            ? 0.5
+            : attendance.status === 'Present' || attendance.status === 'Late'
+              ? 1
+              : 0
+        ),
+        0,
+      );
+      const tot = records.length;
+      const pct = tot > 0 ? Math.round((pres / tot) * 100) : 100;
+      return (
+        <div className="w-28">
+          <div className="flex justify-between text-[11px] mb-0.5">
+            <span>{pct}%</span>
+            <span className="text-slate-400">({pres}/{tot})</span>
+          </div>
+          <ProgressBar value={pct} color={pct >= 85 ? '#10B981' : pct >= 70 ? '#F59E0B' : '#EF4444'} />
+        </div>
+      );
+    },
+  };
 
   const cols: Column<InternProfile>[] = [
     {
@@ -143,24 +183,7 @@ export default function FeedbackTab({ interns, onRefreshStats }: Props) {
         </div>
       ),
     },
-    {
-      header: 'Attendance Ratio',
-      render: i => {
-        const records = attendanceRecords.filter(a => a.internId === i.id);
-        const pres = records.filter(a => a.status === 'Present').length;
-        const tot = records.length;
-        const pct = tot > 0 ? Math.round((pres / tot) * 100) : 100;
-        return (
-          <div className="w-28">
-            <div className="flex justify-between text-[11px] mb-0.5">
-              <span>{pct}%</span>
-              <span className="text-slate-400">({pres}/{tot})</span>
-            </div>
-            <ProgressBar value={pct} color={pct >= 85 ? '#10B981' : pct >= 70 ? '#F59E0B' : '#EF4444'} />
-          </div>
-        );
-      },
-    },
+    ...(showAttendance ? [attendanceColumn] : []),
     {
       header: 'Progress',
       className: 'w-28',
@@ -199,9 +222,9 @@ export default function FeedbackTab({ interns, onRefreshStats }: Props) {
       <div className="flex items-center justify-between flex-wrap gap-3">
         <div>
           <h2 className="text-base font-bold text-slate-800 dark:text-slate-100">
-            Intern Attendance & Evaluation History
+            {showAttendance ? 'Intern Attendance & Evaluation History' : 'Mentor Feedback'}
           </h2>
-          <p className="text-xs text-slate-500">Record daily check-ins and mentor evaluation reviews.</p>
+          <p className="text-xs text-slate-500">{showAttendance ? 'Record daily check-ins and mentor evaluation reviews.' : 'Review and record mentor feedback for each intern.'}</p>
         </div>
         <div className="flex items-center gap-2">
           <button
@@ -221,7 +244,7 @@ export default function FeedbackTab({ interns, onRefreshStats }: Props) {
           >
             <Star size={15} /> Add Evaluation
           </button>
-          <button
+          {showAttendance && <button
             className="btn-primary flex items-center gap-1.5"
             onClick={() => {
               if (selectedInternId) setAttInternId(selectedInternId);
@@ -229,7 +252,7 @@ export default function FeedbackTab({ interns, onRefreshStats }: Props) {
             }}
           >
             <CalendarCheck size={16} /> Mark Attendance
-          </button>
+          </button>}
         </div>
       </div>
 
@@ -237,7 +260,7 @@ export default function FeedbackTab({ interns, onRefreshStats }: Props) {
         {/* Interns Table */}
         <div className="card overflow-hidden xl:col-span-2">
           <div className="card-header flex items-center justify-between">
-            <h3 className="card-title">Intern Attendance & Progress Overview</h3>
+            <h3 className="card-title">{showAttendance ? 'Intern Attendance & Progress Overview' : 'Interns'}</h3>
             <span className="text-xs text-slate-400">Click row to inspect records</span>
           </div>
           <DataTable
@@ -249,14 +272,14 @@ export default function FeedbackTab({ interns, onRefreshStats }: Props) {
           />
 
           {/* Attendance History Drawer */}
-          {selectedIntern && (
+          {showAttendance && selectedIntern && (
             <div className="border-t border-slate-200 dark:border-slate-700 p-4 bg-slate-50/50 dark:bg-slate-800/30">
               <div className="flex items-center justify-between mb-3">
                 <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
                   Recent Attendance Logs: {selectedIntern.fullName || selectedIntern.internCode} ({attPct}%)
                 </span>
                 <span className="text-xs text-slate-400 font-medium">
-                  {presentDays} Present / {totalDays} Recorded Days
+                {presentDays} present-day equivalent / {totalDays} Recorded Days
                 </span>
               </div>
               {internAttendance.length === 0 ? (
@@ -272,8 +295,35 @@ export default function FeedbackTab({ interns, onRefreshStats }: Props) {
                         <span className="font-semibold text-slate-700 dark:text-slate-200">
                           {entry.attendanceDate}
                         </span>
+                        {entry.checkIn && (
+                          <span className="ml-2 text-slate-500">
+                            · {new Date(entry.checkIn).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' })}
+                            {entry.checkOut && `–${new Date(entry.checkOut).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' })}`}
+                            {entry.hoursWorked != null && ` · ${Number(entry.hoursWorked).toFixed(2)}h`}
+                          </span>
+                        )}
                         {entry.note && (
-                          <span className="text-slate-400 ml-2">· {entry.note}</span>
+                          <div className="mt-1 max-w-[42rem] whitespace-pre-wrap text-slate-500">{entry.note}</div>
+                        )}
+                        {entry.attendanceMode === 'Field Visit' && (
+                          <div className="mt-1 flex flex-wrap items-center gap-2 text-slate-500">
+                            <span>{entry.clientOrganization || 'Field visit'}{entry.visitPurpose ? ` · ${entry.visitPurpose}` : ''}</span>
+                            {entry.checkInLatitude != null && entry.checkInLongitude != null && (
+                              <a
+                                href={`https://maps.google.com/?q=${entry.checkInLatitude},${entry.checkInLongitude}`}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="inline-flex items-center gap-1 font-semibold text-teal-700 hover:underline"
+                              >
+                                <MapPin size={11} /> GPS
+                              </a>
+                            )}
+                            {entry.visitPhotoUrl && (
+                              <a href={entry.visitPhotoUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 font-semibold text-teal-700 hover:underline">
+                                <Camera size={11} /> Photo
+                              </a>
+                            )}
+                          </div>
                         )}
                       </div>
                       <span
@@ -350,7 +400,7 @@ export default function FeedbackTab({ interns, onRefreshStats }: Props) {
       </div>
 
       {/* Mark Attendance Modal */}
-      <Modal
+      {showAttendance && <Modal
         open={attOpen}
         onClose={() => setAttOpen(false)}
         title="Record Intern Attendance"
@@ -391,7 +441,7 @@ export default function FeedbackTab({ interns, onRefreshStats }: Props) {
             placeholder="e.g. Attended field outreach session"
           />
         </div>
-      </Modal>
+      </Modal>}
 
       {/* Add Mentor Feedback Modal */}
       <Modal

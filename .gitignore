@@ -20,6 +20,10 @@ logs/
 .tmp-*
 /frontend/.figma/design-context/
 
+# The application logo is a public source asset and must be committed.
+!/public/logo.png
+!/frontend/public/hope-foundation-logo.png
+
 # Platform-managed agentplat state, not project source. In the
 # client-initiated single-repo workspace layout (make's `Path: "."` spec) the
 # repo root IS the workspace root, so these land inside this repo rather than

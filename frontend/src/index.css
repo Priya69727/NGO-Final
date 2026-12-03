@@ -1,4 +1,4 @@
-@import url('https://fonts.googleapis.com/css2?family=Nunito:wght@400;500;600;700;800&family=Inter:wght@400;500;600;700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Nunito:wght@400;500;600;700;800&family=Inter:wght@400;500;600;700&family=Cormorant+Garamond:ital,wght@0,400;0,500;0,600;1,400;1,500&family=Great+Vibes&display=swap');
 @import 'tailwindcss';
 @custom-variant dark (&:where([data-theme='dark'], [data-theme='dark'] *));
 
@@ -1127,11 +1127,11 @@ html[data-theme='dark'] .people-stat-card:hover { border-color: #4e9d93; }
 }
 /* Certificate printing (only active when a certificate preview is on the page) */
 @media print {
-  @page { size: A4 landscape; margin: 12mm; }
-  html, body { width: 100%; height: 100%; margin: 0 !important; padding: 0 !important; }
+  @page { size: A4 landscape; margin: 0; }
+  html, body { width: 297mm; height: 210mm; margin: 0 !important; padding: 0 !important; }
   body:has([data-certificate]) * { visibility: hidden !important; }
   [data-certificate], [data-certificate] * { visibility: visible !important; }
-  [data-certificate] { position: fixed; inset: 0; display: grid; align-content: center; width: 100%; height: 100%; min-height: 0; box-sizing: border-box; break-inside: avoid; background: white !important; }
+  [data-certificate] { position: fixed; inset: 0; display: block; width: 297mm; height: 210mm; min-height: 0; aspect-ratio: auto; box-sizing: border-box; break-inside: avoid; background: #fffdf8 !important; box-shadow: none !important; }
 }
 /* Red back and close buttons */
 .btn-back,

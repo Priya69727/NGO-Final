@@ -20,8 +20,20 @@ const roles = [
     description: "Creates proposals, builds detailed plans, and views active projects (read-only).",
   },
   {
+    name: "HR",
+    description: "Manages employee and intern records, attendance, leave, recruitment, and payroll in People Management.",
+  },
+  {
     name: "Staff",
     description: "Read operational records and make permitted updates.",
+  },
+  {
+    name: "Employee",
+    description: "Views personal work details and assigned tasks, and records only their own attendance.",
+  },
+  {
+    name: "Intern",
+    description: "Views their own internship, mentor feedback, assigned tasks, and attendance.",
   },
   {
     name: "Volunteer",

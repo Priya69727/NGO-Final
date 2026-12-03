@@ -7,7 +7,7 @@ export const APP_STATUSES = ['New', 'Under Review', 'Approved', 'Rejected'] as c
 export type AppStatus = typeof APP_STATUSES[number];
 
 export interface Volunteer {
-  id: string; name: string; email: string; phone: string; city: string; age: number; status: 'Active' | 'Inactive'; joined: string;
+  id: string; displayId: string; name: string; email: string; phone: string; city: string; age: number; status: 'Active' | 'Inactive'; joined: string;
   skills: string[]; availability: string[]; hours: number; tasksDone: number; tasksTotal: number; rating: number;
   feedback: { date: string; text: string }[]; history: { date: string; event: string }[]; ratingReviews?: RatingReview[];
 }
@@ -18,7 +18,7 @@ export interface Recognition { id: string; volunteerId: string; title: string; k
 
 const av = (...p: string[]) => p;
 const v = (n: number, name: string, city: string, skills: string[], availability: string[], hours: number, done: number, total: number, rating: number, status: Volunteer['status'] = 'Active'): Volunteer => ({
-  id: `VOL-${String(n).padStart(3, '0')}`, name, email: `${name.split(' ')[0].toLowerCase()}@mail.com`, phone: `+91 96${String(30000000 + n * 77311).slice(0, 8)}`, city, age: 20 + n * 3, status,
+  id: `VOL-${String(n).padStart(3, '0')}`, displayId: `VOL-${String(n).padStart(3, '0')}`, name, email: `${name.split(' ')[0].toLowerCase()}@mail.com`, phone: `+91 96${String(30000000 + n * 77311).slice(0, 8)}`, city, age: 20 + n * 3, status,
   joined: `${n + 4} Jan 202${n % 2 ? 4 : 5}`, skills, availability, hours, tasksDone: done, tasksTotal: total, rating,
   feedback: [{ date: '10 Sep 2025', text: 'Dependable and enthusiastic on the ground.' }], history: [{ date: `${n + 4} Jan`, event: 'Joined as volunteer' }, { date: '12 Jun 2025', event: 'Supported Health Camp' }],
 });

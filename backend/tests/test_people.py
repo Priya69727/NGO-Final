@@ -1,10 +1,11 @@
 import io
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from uuid import uuid4
 
 import pytest
 from sqlalchemy import text
 
+from app.api import people as people_api_module
 from app.api.records import _metadata, _tables
 from app.models import User
 
@@ -89,11 +90,24 @@ def _install_people_test_tables(db_session_factory):
         """CREATE TABLE IF NOT EXISTS staff_attendance (
             id TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
             staff_id TEXT NOT NULL,
-            attendance_date TEXT NOT NULL,
-            check_in TEXT,
-            check_out TEXT,
+            attendance_date DATE NOT NULL,
+            check_in DATETIME,
+            check_out DATETIME,
             status TEXT NOT NULL,
             notes TEXT NOT NULL DEFAULT '',
+            is_late BOOLEAN NOT NULL DEFAULT 0,
+            check_in_latitude NUMERIC,
+            check_in_longitude NUMERIC,
+            check_in_location TEXT NOT NULL DEFAULT '',
+            check_out_latitude NUMERIC,
+            check_out_longitude NUMERIC,
+            check_out_location TEXT NOT NULL DEFAULT '',
+            hours_worked NUMERIC NOT NULL DEFAULT 0,
+            attendance_mode TEXT NOT NULL DEFAULT 'Office',
+            client_organization TEXT NOT NULL DEFAULT '',
+            visit_purpose TEXT NOT NULL DEFAULT '',
+            visit_photo_url TEXT,
+            daily_report TEXT NOT NULL DEFAULT '',
             created_at TEXT DEFAULT CURRENT_TIMESTAMP
         )""",
         """CREATE TABLE IF NOT EXISTS staff_leave_applications (
@@ -108,6 +122,21 @@ def _install_people_test_tables(db_session_factory):
             reviewed_at TEXT,
             decision_notes TEXT NOT NULL DEFAULT '',
             days_count NUMERIC DEFAULT 1,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+        )""",
+        """CREATE TABLE IF NOT EXISTS intern_leave_applications (
+            id TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+            intern_id TEXT NOT NULL,
+            leave_type TEXT NOT NULL,
+            starts_on TEXT NOT NULL,
+            ends_on TEXT NOT NULL,
+            reason TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'Pending',
+            reviewed_by TEXT,
+            reviewed_at TEXT,
+            decision_notes TEXT NOT NULL DEFAULT '',
+            days_count NUMERIC NOT NULL DEFAULT 1,
             created_at TEXT DEFAULT CURRENT_TIMESTAMP,
             updated_at TEXT DEFAULT CURRENT_TIMESTAMP
         )""",
@@ -137,6 +166,8 @@ def _install_people_test_tables(db_session_factory):
             payment_method TEXT NOT NULL DEFAULT 'Bank Transfer',
             transaction_reference TEXT,
             notes TEXT NOT NULL DEFAULT '',
+            half_day_count INTEGER NOT NULL DEFAULT 0,
+            half_day_deduction NUMERIC NOT NULL DEFAULT 0,
             created_at TEXT DEFAULT CURRENT_TIMESTAMP,
             updated_at TEXT DEFAULT CURRENT_TIMESTAMP
         )""",
@@ -200,9 +231,24 @@ def _install_people_test_tables(db_session_factory):
         """CREATE TABLE IF NOT EXISTS intern_attendance (
             id TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
             intern_id TEXT NOT NULL,
-            attendance_date TEXT NOT NULL,
+            attendance_date DATE NOT NULL,
             status TEXT NOT NULL,
             note TEXT NOT NULL DEFAULT '',
+            check_in DATETIME,
+            check_out DATETIME,
+            is_late BOOLEAN NOT NULL DEFAULT 0,
+            check_in_latitude NUMERIC,
+            check_in_longitude NUMERIC,
+            check_in_location TEXT NOT NULL DEFAULT '',
+            check_out_latitude NUMERIC,
+            check_out_longitude NUMERIC,
+            check_out_location TEXT NOT NULL DEFAULT '',
+            hours_worked NUMERIC NOT NULL DEFAULT 0,
+            attendance_mode TEXT NOT NULL DEFAULT 'Office',
+            client_organization TEXT NOT NULL DEFAULT '',
+            visit_purpose TEXT NOT NULL DEFAULT '',
+            visit_photo_url TEXT,
+            daily_report TEXT NOT NULL DEFAULT '',
             created_at TEXT DEFAULT CURRENT_TIMESTAMP
         )""",
         """CREATE TABLE IF NOT EXISTS intern_application_history (
@@ -628,7 +674,7 @@ def test_shared_people_tasks_calendar_and_public_opportunities(client, db_sessio
     assert updated.status_code == 200
     with db_session_factory() as db:
         admin = db.query(User).filter_by(email="admin@ngo.org").one()
-        admin.role = "Volunteer"
+        admin.role = "Employee"
         db.commit()
     own_tasks = client.get("/api/people/tasks")
     assert own_tasks.status_code == 200
@@ -697,3 +743,567 @@ def test_shared_people_tasks_calendar_and_public_opportunities(client, db_sessio
     closed = client.patch(f"/api/people/opportunities/{opportunity['id']}", json={"status": "Closed"})
     assert closed.status_code == 200
     assert client.get(f"/api/public/opportunities/{opportunity['slug']}").status_code == 410
+
+
+def test_self_attendance_check_in_out_and_half_day_payroll(client, db_session_factory, monkeypatch):
+    _install_people_test_tables(db_session_factory)
+    _login_admin(client, db_session_factory)
+
+    class FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            fixed = datetime(2026, 1, 7, 4, 30, tzinfo=timezone.utc)
+            return fixed if tz else fixed.replace(tzinfo=None)
+
+    monkeypatch.setattr(people_api_module, "datetime", FrozenDateTime)
+    with db_session_factory() as db:
+        admin = db.query(User).filter_by(email="admin@ngo.org").one()
+        staff_id = str(uuid4())
+        db.execute(
+            text(
+                """
+                INSERT INTO staff_profiles (id, user_id, employee_code, job_title, salary, status, full_name, email)
+                VALUES (:id, :user_id, 'EMP-CLOCK', 'Coordinator', 26000, 'Active', 'Clock Employee', 'admin@ngo.org')
+                """
+            ),
+            {"id": staff_id, "user_id": str(admin.id)},
+        )
+        db.commit()
+
+    initial = client.get("/api/people/my-attendance")
+    assert initial.status_code == 200, initial.text
+    assert initial.json()["personType"] == "Employee"
+    assert initial.json()["attendanceDate"] == "2026-01-07"
+    assert initial.json()["record"] is None
+
+    check_in = client.post(
+        "/api/people/my-attendance/check-in",
+        json={},
+    )
+    assert check_in.status_code == 200, check_in.text
+    assert check_in.json()["status"] == "Present"
+    assert not check_in.json()["isLate"]
+
+    duplicate = client.post(
+        "/api/people/my-attendance/check-in",
+        json={},
+    )
+    assert duplicate.status_code == 409
+
+    field_visit_without_gps = client.post(
+        "/api/people/my-attendance/check-in",
+        json={
+            "mode": "Field Visit",
+            "clientOrganization": "Community Center",
+            "visitPurpose": "Outreach",
+            "dailyReport": "Met with local families.",
+        },
+    )
+    assert field_visit_without_gps.status_code == 422
+
+    incomplete_visit = client.post(
+        "/api/people/my-attendance/check-in",
+        json={
+            "latitude": 18.5204,
+            "longitude": 73.8567,
+            "mode": "Field Visit",
+        },
+    )
+    assert incomplete_visit.status_code == 422
+
+    with db_session_factory() as db:
+        db.execute(
+            text("UPDATE staff_attendance SET check_in = :check_in WHERE id = :id"),
+            {
+                "check_in": datetime(2026, 1, 7, 0, 30, tzinfo=timezone.utc),
+                "id": check_in.json()["recordId"],
+            },
+        )
+        db.commit()
+
+    check_out = client.post(
+        "/api/people/my-attendance/check-out",
+        json={},
+    )
+    assert check_out.status_code == 200, check_out.text
+    assert check_out.json()["hoursWorked"] == 4
+    assert check_out.json()["status"] == "Half Day"
+
+    with db_session_factory() as db:
+        locations = db.execute(
+            text(
+                """
+                SELECT check_in_latitude, check_in_longitude, check_in_location,
+                       check_out_latitude, check_out_longitude, check_out_location
+                FROM staff_attendance WHERE id = :id
+                """
+            ),
+            {"id": check_in.json()["recordId"]},
+        ).one()
+    assert locations == (None, None, "", None, None, "")
+
+    summary = client.get(
+        f"/api/people/hr/payroll-deduction-summary?staffId={staff_id}&period=2026-01"
+    )
+    assert summary.status_code == 200, summary.text
+    assert summary.json()["halfDayCount"] == 1
+    assert summary.json()["halfDayDeduction"] == 520
+    assert summary.json()["totalSalaryDeduction"] == 520
+
+
+def test_member_cannot_claim_staff_profile_by_unverified_email(client, db_session_factory):
+    _install_people_test_tables(db_session_factory)
+    with db_session_factory() as db:
+        db.execute(
+            text(
+                """
+                INSERT INTO staff_profiles (id, employee_code, job_title, status, full_name, email)
+                VALUES (:id, 'EMP-CLAIM', 'Coordinator', 'Active', 'Unlinked Employee', 'claimed@example.org')
+                """
+            ),
+            {"id": str(uuid4())},
+        )
+        db.commit()
+
+    registration = client.post(
+        "/api/auth/register",
+        json={
+            "fullName": "Unverified Member",
+            "email": "claimed@example.org",
+            "password": "unverified-password-123",
+        },
+    )
+    assert registration.status_code == 201, registration.text
+    assert registration.json()["user"]["role"] == "Member"
+
+    profile = client.get("/api/people/my-profile")
+    attendance = client.get("/api/people/my-attendance")
+    check_in = client.post("/api/people/my-attendance/check-in", json={})
+    assert profile.status_code == 403
+    assert attendance.status_code == 403
+    assert check_in.status_code == 403
+
+    with db_session_factory() as db:
+        records = db.scalar(text("SELECT count(*) FROM staff_attendance"))
+    assert records == 0
+
+
+@pytest.mark.parametrize(("role", "profile_type"), [("Employee", "staff"), ("Intern", "intern")])
+def test_self_attendance_requires_an_explicit_profile_link(client, db_session_factory, role, profile_type):
+    _install_people_test_tables(db_session_factory)
+    _login_admin(client, db_session_factory)
+    with db_session_factory() as db:
+        user = db.query(User).filter_by(email="admin@ngo.org").one()
+        user.role = role
+        if profile_type == "staff":
+            db.execute(
+                text(
+                    """
+                    INSERT INTO staff_profiles (id, employee_code, job_title, status, full_name, email)
+                    VALUES (:id, 'EMP-UNLINKED', 'Coordinator', 'Active', 'Unlinked Employee', 'admin@ngo.org')
+                    """
+                ),
+                {"id": str(uuid4())},
+            )
+        else:
+            db.execute(
+                text(
+                    """
+                    INSERT INTO intern_profiles (id, application_id, intern_code, status, full_name, email)
+                    VALUES (:id, 'unlinked-application', 'INT-UNLINKED', 'Active', 'Unlinked Intern', 'admin@ngo.org')
+                    """
+                ),
+                {"id": str(uuid4())},
+            )
+        db.commit()
+
+    profile = client.get("/api/people/my-profile")
+    attendance = client.get("/api/people/my-attendance")
+    assert profile.status_code == 404
+    assert attendance.status_code == 404
+
+
+def test_hr_can_read_people_records_but_not_project_records(client, db_session_factory):
+    _install_people_test_tables(db_session_factory)
+    _login_admin(client, db_session_factory)
+    with db_session_factory() as db:
+        user = db.query(User).filter_by(email="admin@ngo.org").one()
+        user.role = "HR"
+        db.commit()
+
+    people_response = client.get("/api/staff")
+    projects_response = client.get("/api/projects")
+
+    assert people_response.status_code == 200, people_response.text
+    assert projects_response.status_code == 403
+
+
+def test_intern_task_access_is_limited_to_linked_profile(client, db_session_factory):
+    _install_people_test_tables(db_session_factory)
+    _login_admin(client, db_session_factory)
+    own_intern_id = str(uuid4())
+    other_intern_id = str(uuid4())
+    unlinked_email_intern_id = str(uuid4())
+    own_task_id = str(uuid4())
+    other_task_id = str(uuid4())
+    unlinked_email_task_id = str(uuid4())
+    today = date.today().isoformat()
+    with db_session_factory() as db:
+        user = db.query(User).filter_by(email="admin@ngo.org").one()
+        user.role = "Intern"
+        db.execute(
+            text(
+                """
+                INSERT INTO intern_profiles (id, application_id, intern_code, status, user_id, full_name, email)
+                VALUES (:id, 'own-application', 'INT-OWN', 'Active', :user_id, 'Own Intern', 'admin@ngo.org')
+                """
+            ),
+            {"id": own_intern_id, "user_id": str(user.id)},
+        )
+        db.execute(
+            text(
+                """
+                INSERT INTO intern_profiles (id, application_id, intern_code, status, full_name, email)
+                VALUES (:id, 'other-application', 'INT-OTHER', 'Active', 'Other Intern', 'other@example.org')
+                """
+            ),
+            {"id": other_intern_id},
+        )
+        db.execute(
+            text(
+                """
+                INSERT INTO intern_profiles (id, application_id, intern_code, status, full_name, email)
+                VALUES (:id, 'unlinked-application', 'INT-UNLINKED', 'Active', 'Unlinked Intern', 'admin@ngo.org')
+                """
+            ),
+            {"id": unlinked_email_intern_id},
+        )
+        for task_id, intern_id, title in (
+            (own_task_id, own_intern_id, "Own assigned task"),
+            (other_task_id, other_intern_id, "Another intern task"),
+            (unlinked_email_task_id, unlinked_email_intern_id, "Unlinked same-email task"),
+        ):
+            db.execute(
+                text(
+                    """
+                    INSERT INTO people_tasks (id, title, description, intern_id, starts_on, due_date, priority, status)
+                    VALUES (:id, :title, 'Task description', :intern_id, :today, :today, 'Medium', 'Not Started')
+                    """
+                ),
+                {"id": task_id, "title": title, "intern_id": intern_id, "today": today},
+            )
+        db.commit()
+
+    tasks_response = client.get("/api/people/tasks")
+    own_update = client.patch(f"/api/people/tasks/{own_task_id}", json={"status": "Completed"})
+    other_update = client.patch(f"/api/people/tasks/{other_task_id}", json={"status": "Completed"})
+    unlinked_email_update = client.patch(
+        f"/api/people/tasks/{unlinked_email_task_id}",
+        json={"status": "Completed"},
+    )
+
+    assert tasks_response.status_code == 200, tasks_response.text
+    assert [task["id"] for task in tasks_response.json()["items"]] == [own_task_id]
+    assert own_update.status_code == 200, own_update.text
+    assert other_update.status_code == 403
+    assert unlinked_email_update.status_code == 403
+
+
+@pytest.mark.parametrize(("role", "profile_table", "profile_id_key"), [
+    ("Employee", "staff_profiles", "staffId"),
+    ("Intern", "intern_profiles", "internId"),
+])
+def test_employee_and_intern_can_submit_only_their_own_pending_leave(
+    client, db_session_factory, role, profile_table, profile_id_key
+):
+    _install_people_test_tables(db_session_factory)
+    _login_admin(client, db_session_factory)
+    profile_id = str(uuid4())
+    with db_session_factory() as db:
+        user = db.query(User).filter_by(email="admin@ngo.org").one()
+        user.role = role
+        if profile_table == "staff_profiles":
+            db.execute(
+                text(
+                    """
+                    INSERT INTO staff_profiles (id, user_id, employee_code, job_title, status, full_name)
+                    VALUES (:id, :user_id, 'EMP-SELF-LEAVE', 'Coordinator', 'Active', 'Self Leave Employee')
+                    """
+                ),
+                {"id": profile_id, "user_id": str(user.id)},
+            )
+        else:
+            db.execute(
+                text(
+                    """
+                    INSERT INTO intern_profiles (id, application_id, intern_code, status, user_id, full_name)
+                    VALUES (:id, 'self-leave-application', 'INT-SELF-LEAVE', 'Active', :user_id, 'Self Leave Intern')
+                    """
+                ),
+                {"id": profile_id, "user_id": str(user.id)},
+            )
+        db.commit()
+
+    malicious = client.post(
+        "/api/people/my-leave-applications",
+        json={
+            profile_id_key: str(uuid4()),
+            "leaveType": "Annual",
+            "startsOn": "2026-04-06",
+            "endsOn": "2026-04-07",
+            "reason": "Family commitment",
+            "status": "Approved",
+        },
+    )
+    assert malicious.status_code == 422
+
+    submitted = client.post(
+        "/api/people/my-leave-applications",
+        json={
+            "leaveType": "Annual",
+            "startsOn": "2026-04-06",
+            "endsOn": "2026-04-07",
+            "reason": "Family commitment",
+        },
+    )
+    assert submitted.status_code == 200, submitted.text
+    data = submitted.json()
+    assert data["status"] == "Pending"
+    assert data["daysCount"] == 2
+    assert data[profile_id_key] == profile_id
+
+    listed = client.get("/api/people/my-leave-applications")
+    assert listed.status_code == 200, listed.text
+    assert [item["id"] for item in listed.json()["items"]] == [data["id"]]
+
+    overlap = client.post(
+        "/api/people/my-leave-applications",
+        json={
+            "leaveType": "Medical",
+            "startsOn": "2026-04-07",
+            "endsOn": "2026-04-08",
+            "reason": "Medical appointment",
+        },
+    )
+    assert overlap.status_code == 409
+
+    invalid_range = client.post(
+        "/api/people/my-leave-applications",
+        json={
+            "leaveType": "Annual",
+            "startsOn": "2026-04-08",
+            "endsOn": "2026-04-06",
+            "reason": "Invalid range",
+        },
+    )
+    assert invalid_range.status_code == 422
+
+
+def test_hr_can_review_intern_leave_application(client, db_session_factory):
+    _install_people_test_tables(db_session_factory)
+    _login_admin(client, db_session_factory)
+    intern_id = str(uuid4())
+    with db_session_factory() as db:
+        user = db.query(User).filter_by(email="admin@ngo.org").one()
+        user.role = "Intern"
+        db.execute(
+            text(
+                """
+                INSERT INTO intern_profiles (id, application_id, intern_code, status, user_id, full_name)
+                VALUES (:id, 'review-leave-application', 'INT-REVIEW-LEAVE', 'Active', :user_id, 'Review Leave Intern')
+                """
+            ),
+            {"id": intern_id, "user_id": str(user.id)},
+        )
+        db.commit()
+
+    submitted = client.post(
+        "/api/people/my-leave-applications",
+        json={
+            "leaveType": "Medical",
+            "startsOn": "2026-04-06",
+            "endsOn": "2026-04-06",
+            "reason": "Doctor appointment",
+        },
+    )
+    assert submitted.status_code == 200, submitted.text
+    leave_id = submitted.json()["id"]
+
+    with db_session_factory() as db:
+        db.query(User).filter_by(email="admin@ngo.org").one().role = "Staff"
+        db.commit()
+
+    forbidden_review = client.patch(
+        f"/api/intern-leave-applications/{leave_id}",
+        json={"status": "Approved"},
+    )
+    assert forbidden_review.status_code == 403
+
+    with db_session_factory() as db:
+        db.query(User).filter_by(email="admin@ngo.org").one().role = "HR"
+        db.commit()
+
+    listed = client.get("/api/intern-leave-applications")
+    assert listed.status_code == 200, listed.text
+    assert [item["id"] for item in listed.json()["items"]] == [leave_id]
+
+    approved = client.patch(
+        f"/api/intern-leave-applications/{leave_id}",
+        json={"status": "Approved", "decisionNotes": "Approved by HR"},
+    )
+    assert approved.status_code == 200, approved.text
+    assert approved.json()["status"] == "Approved"
+
+
+@pytest.mark.parametrize(("role", "profile_table", "attendance_table", "person_key", "leave_table"), [
+    ("Employee", "staff_profiles", "staff_attendance", "staff_id", "staff_leave_applications"),
+    ("Intern", "intern_profiles", "intern_attendance", "intern_id", "intern_leave_applications"),
+])
+def test_monthly_attendance_summary_counts_workdays_and_approved_leave(
+    client, db_session_factory, monkeypatch, role, profile_table, attendance_table, person_key, leave_table
+):
+    _install_people_test_tables(db_session_factory)
+    _login_admin(client, db_session_factory)
+
+    class FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            fixed = datetime(2026, 1, 7, 4, 30, tzinfo=timezone.utc)
+            return fixed if tz else fixed.replace(tzinfo=None)
+
+    monkeypatch.setattr(people_api_module, "datetime", FrozenDateTime)
+    profile_id = str(uuid4())
+    with db_session_factory() as db:
+        user = db.query(User).filter_by(email="admin@ngo.org").one()
+        user.role = role
+        if profile_table == "staff_profiles":
+            db.execute(
+                text(
+                    """
+                    INSERT INTO staff_profiles (id, user_id, employee_code, job_title, status, full_name)
+                    VALUES (:id, :user_id, 'EMP-MONTHLY', 'Coordinator', 'Active', 'Monthly Employee')
+                    """
+                ),
+                {"id": profile_id, "user_id": str(user.id)},
+            )
+        else:
+            db.execute(
+                text(
+                    """
+                    INSERT INTO intern_profiles (id, application_id, intern_code, status, user_id, full_name)
+                    VALUES (:id, 'monthly-application', 'INT-MONTHLY', 'Active', :user_id, 'Monthly Intern')
+                    """
+                ),
+                {"id": profile_id, "user_id": str(user.id)},
+            )
+        for day, attendance_status in (
+            ("2026-01-05", "Present"),
+            ("2026-01-06", "Half Day"),
+            ("2026-01-07", "Absent"),
+        ):
+            db.execute(
+                text(
+                    f"""
+                    INSERT INTO {attendance_table} (id, {person_key}, attendance_date, status)
+                    VALUES (:id, :profile_id, :attendance_date, :status)
+                    """
+                ),
+                {
+                    "id": str(uuid4()),
+                    "profile_id": profile_id,
+                    "attendance_date": day,
+                    "status": attendance_status,
+                },
+            )
+        db.execute(
+            text(
+                f"""
+                INSERT INTO {leave_table} (id, {person_key}, leave_type, starts_on, ends_on, reason, status)
+                VALUES (:id, :profile_id, 'Annual', '2026-01-02', '2026-01-02', 'Approved leave', 'Approved')
+                """
+            ),
+            {"id": str(uuid4()), "profile_id": profile_id},
+        )
+        db.commit()
+
+    response = client.get("/api/people/my-attendance")
+    assert response.status_code == 200, response.text
+    summary = response.json()["monthlySummary"]
+    assert summary == {
+        "month": "2026-01",
+        "workingDaysElapsed": 6,
+        "presentDays": 1,
+        "lateDays": 0,
+        "halfDays": 1,
+        "leaveDays": 1,
+        "absentDays": 1,
+        "unmarkedDays": 2,
+        "attendanceRate": 30.0,
+    }
+
+
+def test_people_calendar_shows_approved_leave_instead_of_present_attendance(client, db_session_factory):
+    _install_people_test_tables(db_session_factory)
+    _login_admin(client, db_session_factory)
+    staff_id = str(uuid4())
+    leave_start = date.today() + timedelta(days=1)
+    leave_end = leave_start + timedelta(days=2)
+    with db_session_factory() as db:
+        db.execute(
+            text(
+                """
+                INSERT INTO staff_profiles (id, employee_code, job_title, status, full_name, email)
+                VALUES (:id, 'EMP-LEAVE', 'Coordinator', 'Active', 'Leave Calendar Employee', 'leave@example.org')
+                """
+            ),
+            {"id": staff_id},
+        )
+        db.execute(
+            text(
+                """
+                INSERT INTO staff_leave_applications (id, staff_id, leave_type, starts_on, ends_on, reason, status)
+                VALUES (:id, :staff_id, 'Annual', :starts_on, :ends_on, 'Family leave', 'Approved')
+                """
+            ),
+            {
+                "id": str(uuid4()),
+                "staff_id": staff_id,
+                "starts_on": leave_start.isoformat(),
+                "ends_on": leave_end.isoformat(),
+            },
+        )
+        db.execute(
+            text(
+                """
+                INSERT INTO staff_attendance (id, staff_id, attendance_date, status)
+                VALUES (:id, :staff_id, :attendance_date, 'Present')
+                """
+            ),
+            {"id": str(uuid4()), "staff_id": staff_id, "attendance_date": leave_start.isoformat()},
+        )
+        db.execute(
+            text(
+                """
+                INSERT INTO staff_attendance (id, staff_id, attendance_date, status)
+                VALUES (:id, :staff_id, :attendance_date, 'Leave')
+                """
+            ),
+            {
+                "id": str(uuid4()),
+                "staff_id": staff_id,
+                "attendance_date": (leave_start + timedelta(days=1)).isoformat(),
+            },
+        )
+        db.commit()
+
+    response = client.get(
+        f"/api/people/calendar?dateFrom={(leave_start + timedelta(days=1)).isoformat()}&dateTo={leave_end.isoformat()}"
+    )
+    assert response.status_code == 200, response.text
+    leave_events = [item for item in response.json()["items"] if item["eventType"] == "Attendance"]
+
+    assert len(leave_events) == 1
+    assert leave_events[0]["status"] == "Leave"
+    assert leave_events[0]["title"] == "On leave · Leave Calendar Employee"
+    assert leave_events[0]["startDate"] == leave_start.isoformat()
+    assert leave_events[0]["dueDate"] == leave_end.isoformat()

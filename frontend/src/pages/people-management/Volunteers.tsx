@@ -6,7 +6,6 @@ import ApplicationsTab from './volunteer/ApplicationsTab';
 import ListTab from './volunteer/ListTab';
 import AssignmentsTab from './volunteer/AssignmentsTab';
 import SkillsTab from './volunteer/SkillsTab';
-import AttendanceTab from './volunteer/AttendanceTab';
 import PerformanceTab from './volunteer/PerformanceTab';
 import CertificatesTab from './volunteer/CertificatesTab';
 import ReportsTab from './volunteer/ReportsTab';
@@ -20,7 +19,6 @@ const TABS = [
   { id: 'list', label: 'Volunteer List' },
   { id: 'assignments', label: 'Assignments' },
   { id: 'skills', label: 'Skills & Availability' },
-  { id: 'attendance', label: 'Attendance' },
   { id: 'performance', label: 'Performance & Feedback' },
   { id: 'certificates', label: 'Certificates & Recognition' },
   { id: 'reports', label: 'Reports' },
@@ -57,6 +55,7 @@ const applicationView = (application: VolunteerApplication): VApplication => ({
 
 const volunteerView = (
   profile: VolunteerProfile,
+  displayId: string,
   assignments: VolunteerAssignment[],
   attendance: VolunteerAttendanceRecord[],
   feedback: VolunteerFeedbackRecord[],
@@ -77,6 +76,7 @@ const volunteerView = (
 
   return {
     id: profile.id,
+    displayId,
     name: profile.fullName,
     email: profile.email || '',
     phone: profile.phone || '',
@@ -162,7 +162,7 @@ export default function VolunteersPage() {
       setAssignments(assignmentsData.map(assignmentView));
       setRecords(attendance.map(attendanceView));
       setRecognitions(recognitionResponse.items.map(recognitionView));
-      setVolunteers(volunteerResponse.items.map(profile => volunteerView(profile, assignmentsData, attendance, feedbackData)));
+      setVolunteers(volunteerResponse.items.map((profile, index) => volunteerView(profile, `VOL-${String(index + 1).padStart(3, '0')}`, assignmentsData, attendance, feedbackData)));
     } catch (loadError) {
       setError(loadError instanceof Error ? loadError.message : 'Failed to load volunteer records.');
     } finally {
@@ -230,23 +230,6 @@ export default function VolunteersPage() {
     }
   };
 
-  const markAttendance = async (record: AttendanceRec) => {
-    try {
-      await peopleApi.recordVolunteerAttendance({
-        volunteerId: record.volunteerId,
-        attendanceDate: new Date().toISOString().slice(0, 10),
-        status: record.status,
-        hours: record.hours,
-        assignmentKind: record.kind,
-        targetLabel: record.target,
-      });
-      await loadData();
-      setNotice('Volunteer attendance recorded.');
-    } catch (actionError) {
-      setError(actionError instanceof Error ? actionError.message : 'Failed to record volunteer attendance.');
-    }
-  };
-
   const addFeedback = async (id: string, text: string) => {
     try {
       await peopleApi.createVolunteerFeedback({
@@ -293,7 +276,7 @@ export default function VolunteersPage() {
     <div className="flex flex-col gap-5">
       <PageHeader
         title="Volunteer Management"
-        subtitle="Manage volunteer applications, profiles, assignments, availability, attendance and recognition."
+        subtitle="Manage volunteer applications, profiles, assignments, availability, performance and recognition. Attendance is in the shared workforce workspace."
         action={
           <button onClick={() => void loadData()} className="btn-secondary !p-2" title="Refresh volunteer data" disabled={loading}>
             <RefreshCw size={16} className={loading ? 'animate-spin' : ''} />
@@ -315,7 +298,6 @@ export default function VolunteersPage() {
       {tab === 'list' && <ListTab volunteers={volunteers} />}
       {tab === 'assignments' && <AssignmentsTab volunteers={volunteers} assignments={assignments} onAdd={addAssignment} onStatus={updateAssignmentStatus} />}
       {tab === 'skills' && <SkillsTab volunteers={volunteers} onToggle={toggleAvailability} />}
-      {tab === 'attendance' && <AttendanceTab volunteers={volunteers} records={records} onMark={markAttendance} />}
       {tab === 'performance' && <PerformanceTab volunteers={volunteers} onFeedback={addFeedback} onRate={addRating} />}
       {tab === 'certificates' && <CertificatesTab volunteers={volunteers} items={recognitions} onAdd={addRecognition} />}
       {tab === 'reports' && <ReportsTab volunteers={volunteers} assignments={assignments} records={records} />}

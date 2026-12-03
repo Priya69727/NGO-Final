@@ -32,7 +32,7 @@ export default function ApplicationsTab({ applications, volunteers, onSet }: { a
             {s} <span className="ml-1 text-xs opacity-70">{applications.filter(a => a.status === s).length}</span></button>))}
       </div>
       <div className="card overflow-hidden"><DataTable columns={cols} rows={rows} rowKey={a => a.id} onRowClick={a => setSelId(a.id)} emptyTitle={`No ${pill.toLowerCase()} applications`} emptyHint="Applications moved here will appear in this list." /></div>
-      <DetailDrawer open={!!selected} onClose={() => setSelId(null)} title={selected?.name ?? ''} subtitle={selected ? `${profile?.id ?? selected.id} · ${profile ? 'Volunteer profile' : 'Volunteer applicant profile'}` : ''} accent="#E11D48">
+      <DetailDrawer open={!!selected} onClose={() => setSelId(null)} title={selected?.name ?? ''} subtitle={selected ? `${profile?.displayId ?? selected.id} · ${profile ? 'Volunteer profile' : 'Volunteer applicant profile'}` : ''} accent="#E11D48">
         {selected && profile ? <div className="flex flex-col gap-5">
           <InfoGrid items={[
             ['Name', profile.name], ['Status', <StatusBadge key="status" status={profile.status} />],
