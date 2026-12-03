@@ -230,8 +230,9 @@ export default function MyAttendancePage({ embedded = false }: { embedded?: bool
           </div>
         )}
 
-        {!loading && snapshot && (
-          <MonthlyAttendanceSummary summary={snapshot.monthlySummary} />
+        {!loading && snapshot && (snapshot.monthlySummary
+          ? <MonthlyAttendanceSummary summary={snapshot.monthlySummary} />
+          : <p role="alert" className="mt-5 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">The current-month summary is unavailable. Refresh after the attendance service has been updated.</p>
         )}
 
         {loading ? (
