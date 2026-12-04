@@ -276,6 +276,7 @@ CREATE TABLE IF NOT EXISTS donors (
     phone text,
     city text,
     state text,
+    whatsapp_opt_in boolean NOT NULL DEFAULT false,
     relationship_status text NOT NULL DEFAULT 'New',
     interests text[] NOT NULL DEFAULT '{}',
     notes text NOT NULL DEFAULT '',
@@ -315,16 +316,192 @@ CREATE TABLE IF NOT EXISTS contributions (
     donor_id uuid NOT NULL REFERENCES donors(id) ON DELETE RESTRICT,
     campaign_id uuid REFERENCES campaigns(id) ON DELETE SET NULL,
     project_id uuid REFERENCES projects(id) ON DELETE SET NULL,
-    amount numeric(14, 2) NOT NULL CHECK (amount > 0),
+    donation_type text NOT NULL DEFAULT 'Monetary' CHECK (donation_type IN ('Monetary', 'Material')),
+    category text NOT NULL DEFAULT 'Online Donations',
+    stream_group text NOT NULL DEFAULT 'Public & Small',
+    amount numeric(14, 2) NOT NULL DEFAULT 0 CHECK (amount >= 0),
     currency char(3) NOT NULL DEFAULT 'INR',
     contributed_on date NOT NULL DEFAULT CURRENT_DATE,
     payment_method text,
     transaction_reference text UNIQUE,
-    status text NOT NULL DEFAULT 'Received' CHECK (status IN ('Pledged', 'Received', 'Failed', 'Refunded')),
+    status text NOT NULL DEFAULT 'Received' CHECK (status IN ('Pledged', 'Pending', 'Received', 'Failed', 'Cancelled', 'Refunded')),
     receipt_number text UNIQUE,
+    delivery_mode text NOT NULL DEFAULT 'Not Applicable' CHECK (delivery_mode IN ('Not Applicable', 'Pickup', 'Drop-off')),
+    pickup_address text NOT NULL DEFAULT '',
+    contact_name text NOT NULL DEFAULT '',
+    contact_email text,
+    contact_phone text,
+    whatsapp_opt_in boolean NOT NULL DEFAULT false,
+    notes text NOT NULL DEFAULT '',
+    thank_you_email_status text NOT NULL DEFAULT 'Not Sent'
+        CHECK (thank_you_email_status IN ('Not Sent', 'Sent', 'Failed', 'Skipped')),
+    thank_you_sent_at timestamptz,
+    thank_you_last_attempt_at timestamptz,
+    thank_you_attempts integer NOT NULL DEFAULT 0 CHECK (thank_you_attempts >= 0),
+    thank_you_last_error text NOT NULL DEFAULT '',
+    thank_you_whatsapp_status text NOT NULL DEFAULT 'Not Sent'
+        CHECK (thank_you_whatsapp_status IN ('Not Sent', 'Sent', 'Failed', 'Skipped')),
+    thank_you_whatsapp_sent_at timestamptz,
+    thank_you_whatsapp_last_attempt_at timestamptz,
+    thank_you_whatsapp_attempts integer NOT NULL DEFAULT 0 CHECK (thank_you_whatsapp_attempts >= 0),
+    thank_you_whatsapp_last_error text NOT NULL DEFAULT '',
+    thank_you_whatsapp_message_id text NOT NULL DEFAULT '',
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS material_donation_items (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    contribution_id uuid NOT NULL REFERENCES contributions(id) ON DELETE CASCADE,
+    category text NOT NULL,
+    subcategory text NOT NULL,
+    item_detail text NOT NULL DEFAULT '',
+    quantity numeric(14, 3) NOT NULL CHECK (quantity > 0),
+    unit text NOT NULL DEFAULT 'pieces',
     notes text NOT NULL DEFAULT '',
     created_at timestamptz NOT NULL DEFAULT now()
 );
+CREATE INDEX IF NOT EXISTS material_donation_items_contribution_idx ON material_donation_items(contribution_id);
+CREATE INDEX IF NOT EXISTS material_donation_items_category_idx ON material_donation_items(category, subcategory);
+
+CREATE TABLE IF NOT EXISTS donor_email_logs (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    contribution_id uuid NOT NULL REFERENCES contributions(id) ON DELETE CASCADE,
+    donor_id uuid NOT NULL REFERENCES donors(id) ON DELETE CASCADE,
+    recipient_name text NOT NULL,
+    recipient_email text NOT NULL DEFAULT '',
+    subject text NOT NULL,
+    status text NOT NULL CHECK (status IN ('Sent', 'Failed', 'Skipped')),
+    attempt_number integer NOT NULL DEFAULT 1 CHECK (attempt_number >= 1),
+    error_message text NOT NULL DEFAULT '',
+    sent_at timestamptz,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS donor_email_logs_contribution_idx ON donor_email_logs(contribution_id, created_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS donor_email_logs_sent_unique_idx
+    ON donor_email_logs(contribution_id) WHERE status = 'Sent';
+
+CREATE TABLE IF NOT EXISTS donor_whatsapp_logs (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    contribution_id uuid NOT NULL REFERENCES contributions(id) ON DELETE CASCADE,
+    donor_id uuid NOT NULL REFERENCES donors(id) ON DELETE CASCADE,
+    recipient_name text NOT NULL,
+    recipient_phone text NOT NULL DEFAULT '',
+    provider text NOT NULL DEFAULT 'meta_cloud',
+    message_body text NOT NULL DEFAULT '',
+    provider_message_id text NOT NULL DEFAULT '',
+    status text NOT NULL CHECK (status IN ('Sent', 'Failed', 'Skipped')),
+    attempt_number integer NOT NULL DEFAULT 1 CHECK (attempt_number >= 1),
+    error_message text NOT NULL DEFAULT '',
+    sent_at timestamptz,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS donor_whatsapp_logs_contribution_idx ON donor_whatsapp_logs(contribution_id, created_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS donor_whatsapp_logs_sent_unique_idx
+    ON donor_whatsapp_logs(contribution_id) WHERE status = 'Sent';
+
+CREATE TABLE IF NOT EXISTS international_csr_contributions (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    donor_id uuid REFERENCES donors(id) ON DELETE SET NULL,
+    contributor_name text NOT NULL,
+    organisation_name text NOT NULL,
+    country text NOT NULL DEFAULT '',
+    contact_person text NOT NULL DEFAULT '',
+    contact_email text,
+    contact_phone text,
+    amount numeric(14, 2) NOT NULL CHECK (amount > 0),
+    currency char(3) NOT NULL DEFAULT 'USD',
+    inr_equivalent numeric(14, 2) CHECK (inr_equivalent IS NULL OR inr_equivalent >= 0),
+    contribution_date date NOT NULL DEFAULT CURRENT_DATE,
+    purpose text NOT NULL DEFAULT '',
+    description text NOT NULL DEFAULT '',
+    reference_number text UNIQUE,
+    agreement_number text,
+    fcra_reference text NOT NULL DEFAULT '',
+    compliance_status text NOT NULL DEFAULT 'Pending Compliance Review'
+        CHECK (compliance_status IN ('Pending Compliance Review', 'Under Legal Review', 'FCRA Verified', 'Cleared', 'Non-Compliant', 'Rejected')),
+    approval_status text NOT NULL DEFAULT 'Pending Approval'
+        CHECK (approval_status IN ('Pending Approval', 'Under Review', 'Approved', 'On Hold', 'Rejected')),
+    supporting_details text NOT NULL DEFAULT '',
+    notes text NOT NULL DEFAULT '',
+    created_by uuid REFERENCES users(id) ON DELETE SET NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS international_csr_date_idx ON international_csr_contributions(contribution_date DESC);
+
+CREATE TABLE IF NOT EXISTS foreign_grants (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    donor_id uuid REFERENCES donors(id) ON DELETE SET NULL,
+    funding_organisation text NOT NULL,
+    country text NOT NULL DEFAULT '',
+    contact_person text NOT NULL DEFAULT '',
+    contact_email text,
+    contact_phone text,
+    amount numeric(14, 2) NOT NULL CHECK (amount > 0),
+    currency char(3) NOT NULL DEFAULT 'USD',
+    inr_equivalent numeric(14, 2) CHECK (inr_equivalent IS NULL OR inr_equivalent >= 0),
+    grant_date date NOT NULL DEFAULT CURRENT_DATE,
+    purpose text NOT NULL DEFAULT '',
+    description text NOT NULL DEFAULT '',
+    reference_number text UNIQUE,
+    agreement_number text,
+    fcra_reference text NOT NULL DEFAULT '',
+    compliance_status text NOT NULL DEFAULT 'Pending Compliance Review'
+        CHECK (compliance_status IN ('Pending Compliance Review', 'Under Legal Review', 'FCRA Verified', 'Cleared', 'Non-Compliant', 'Rejected')),
+    grant_status text NOT NULL DEFAULT 'Pending Approval'
+        CHECK (grant_status IN ('Pending Approval', 'Eligible', 'Approved', 'Active', 'Disbursed', 'Completed', 'On Hold', 'Ineligible', 'Rejected')),
+    supporting_details text NOT NULL DEFAULT '',
+    notes text NOT NULL DEFAULT '',
+    created_by uuid REFERENCES users(id) ON DELETE SET NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS foreign_grants_date_idx ON foreign_grants(grant_date DESC);
+
+CREATE TABLE IF NOT EXISTS ngo_grants (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    donor_id uuid REFERENCES donors(id) ON DELETE SET NULL,
+    ngo_name text NOT NULL,
+    contact_person text NOT NULL DEFAULT '',
+    contact_email text,
+    contact_phone text,
+    grant_amount numeric(14, 2) NOT NULL CHECK (grant_amount > 0),
+    currency char(3) NOT NULL DEFAULT 'INR',
+    grant_date date NOT NULL DEFAULT CURRENT_DATE,
+    purpose text NOT NULL DEFAULT '',
+    description text NOT NULL DEFAULT '',
+    reference_number text UNIQUE,
+    grant_status text NOT NULL DEFAULT 'Applied'
+        CHECK (grant_status IN ('Identified', 'Applied', 'Under Review', 'Approved', 'Active', 'Disbursed', 'Completed', 'Rejected', 'Closed')),
+    documentation_details text NOT NULL DEFAULT '',
+    notes text NOT NULL DEFAULT '',
+    created_by uuid REFERENCES users(id) ON DELETE SET NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS ngo_grants_date_idx ON ngo_grants(grant_date DESC);
+
+CREATE TABLE IF NOT EXISTS government_grants (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    donor_id uuid REFERENCES donors(id) ON DELETE SET NULL,
+    department_name text NOT NULL,
+    scheme_name text NOT NULL,
+    grant_amount numeric(14, 2) NOT NULL CHECK (grant_amount > 0),
+    currency char(3) NOT NULL DEFAULT 'INR',
+    sanction_number text UNIQUE,
+    approval_date date,
+    disbursement_date date,
+    purpose text NOT NULL DEFAULT '',
+    grant_status text NOT NULL DEFAULT 'Applied'
+        CHECK (grant_status IN ('Applied', 'Sanctioned', 'Approved', 'Disbursed', 'Active', 'Utilization Submitted', 'Completed', 'Rejected', 'Closed')),
+    supporting_documentation text NOT NULL DEFAULT '',
+    contact_info text NOT NULL DEFAULT '',
+    notes text NOT NULL DEFAULT '',
+    created_by uuid REFERENCES users(id) ON DELETE SET NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS government_grants_approval_idx ON government_grants(approval_date DESC NULLS LAST);
 
 CREATE TABLE IF NOT EXISTS donor_interactions (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -561,7 +738,8 @@ BEGIN
         'users', 'proposals', 'projects', 'project_milestones', 'project_tasks',
         'project_department_checklists', 'beneficiaries', 'donors', 'campaigns',
         'events', 'staff_profiles', 'volunteer_profiles', 'intern_applications',
-        'project_resources', 'project_risks'
+        'project_resources', 'project_risks',
+        'international_csr_contributions', 'foreign_grants', 'ngo_grants', 'government_grants'
     ]
     LOOP
         EXECUTE format('DROP TRIGGER IF EXISTS set_updated_at ON %I', table_name);
