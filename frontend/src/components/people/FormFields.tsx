@@ -11,7 +11,7 @@ export function TextField({ label, value, onChange, required, wide, type = 'text
   return (
     <div className={wide ? 'sm:col-span-2' : ''}>
       <label className="form-label" htmlFor={id}>{label}{required && <RequiredMarker />}</label>
-      <input id={id} className={`form-input${underline ? ' application-underline' : ''}`} type={type} step={step} required={required} aria-required={required} placeholder={placeholder} disabled={disabled} value={value} onChange={e => onChange(e.target.value)} />
+      <input id={id} className={`form-input${underline ? ' application-underline' : ''}`} type={type} maxLength={type === 'email' ? 254 : undefined} step={step} required={required} aria-required={required} placeholder={placeholder} disabled={disabled} value={value} onChange={e => onChange(e.target.value)} />
     </div>
   );
 }

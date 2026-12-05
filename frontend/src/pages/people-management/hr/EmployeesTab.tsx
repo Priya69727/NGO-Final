@@ -3,6 +3,7 @@ import { Plus, Eye, Edit3, CheckCircle2, AlertCircle, RefreshCw, DollarSign, Cal
 import { Avatar, DataTable, DetailDrawer, FilterBar, InfoGrid, Modal, PhoneField, SectionTitle, SelectField, StatusBadge, SubTabs, TextField, ACCENT, type Column } from '../../../components/people';
 import { peopleApi, type StaffProfile, type Department, type StaffLeaveApplication, type StaffPerformanceReview, type StaffPayrollRecord } from '../../../services/peopleApi';
 import { getIndianNationalHolidays } from '../../../data/nationalHolidays';
+import { isValidEmail } from '../../../lib/validation';
 
 interface Props {
   departments: Department[];
@@ -14,6 +15,22 @@ interface Props {
 const SUB_TABS = ['Personal Details', 'Employment Info', 'Qualifications', 'Documents & Banking', 'Leave History', 'Performance', 'Salary & Payroll'];
 
 type EmployeeDocumentField = 'aadhaarCardUrl' | 'panCardUrl' | 'resumeUrl' | 'otherDocuments';
+
+type EmployeeEditForm = {
+  fullName: string;
+  email: string;
+  phone: string;
+  jobTitle: string;
+  departmentId: string;
+  employmentType: string;
+  salary: string;
+  status: StaffProfile['status'];
+  hiredOn: string;
+  gender: string;
+  dateOfBirth: string;
+  address: string;
+  emergencyContact: string;
+};
 
 const blankForm = {
   fullName: '',
@@ -53,6 +70,7 @@ export default function EmployeesTab({ departments, addOpen = false, setAddOpen,
   const [statusFilter, setStatusFilter] = useState('All');
 
   const [selectedStaff, setSelectedStaff] = useState<StaffProfile | null>(null);
+  const [detailOpen, setDetailOpen] = useState(false);
   const [subTab, setSubTab] = useState(SUB_TABS[0]);
 
   // Drawer-loaded sub-records
@@ -78,7 +96,7 @@ export default function EmployeesTab({ departments, addOpen = false, setAddOpen,
 
   // Edit Modal state
   const [editOpen, setEditOpen] = useState(false);
-  const [editForm, setEditForm] = useState<any>({});
+  const [editForm, setEditForm] = useState<EmployeeEditForm | null>(null);
   const [editError, setEditError] = useState('');
 
   const fetchEmployees = async () => {
@@ -153,6 +171,7 @@ export default function EmployeesTab({ departments, addOpen = false, setAddOpen,
   // When an employee is selected, fetch their leaves, performance reviews, and payroll history
   const openDetail = async (staff: StaffProfile) => {
     setSelectedStaff(staff);
+    setDetailOpen(true);
     setSubTab(SUB_TABS[0]);
     setSubLoading(true);
     try {
@@ -192,7 +211,7 @@ export default function EmployeesTab({ departments, addOpen = false, setAddOpen,
       setFormError('All bank details are required.');
       return;
     }
-    if (form.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email)) {
+    if (form.email && !isValidEmail(form.email)) {
       setFormError('Please enter a valid email address.');
       return;
     }
@@ -269,15 +288,17 @@ export default function EmployeesTab({ departments, addOpen = false, setAddOpen,
       status: selectedStaff.status,
       hiredOn: selectedStaff.hiredOn || '',
       gender: selectedStaff.gender || 'Female',
+      dateOfBirth: selectedStaff.dateOfBirth || '',
       address: selectedStaff.address || '',
       emergencyContact: selectedStaff.emergencyContact || '',
     });
     setEditError('');
+    setDetailOpen(false);
     setEditOpen(true);
   };
 
   const handleEditSubmit = async () => {
-    if (!selectedStaff) return;
+    if (!selectedStaff || !editForm) return;
     setEditError('');
     if (!editForm.fullName.trim()) {
       setEditError('Full name is required.');
@@ -287,7 +308,7 @@ export default function EmployeesTab({ departments, addOpen = false, setAddOpen,
       setEditError('Job title is required.');
       return;
     }
-    if (editForm.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(editForm.email)) {
+    if (editForm.email && !isValidEmail(editForm.email)) {
       setEditError('Valid email format is required.');
       return;
     }
@@ -309,8 +330,9 @@ export default function EmployeesTab({ departments, addOpen = false, setAddOpen,
         status: editForm.status,
         hiredOn: editForm.hiredOn || null,
         gender: editForm.gender,
-        address: editForm.address,
-        emergencyContact: editForm.emergencyContact,
+        dateOfBirth: editForm.dateOfBirth || null,
+        address: editForm.address.trim(),
+        emergencyContact: editForm.emergencyContact.trim(),
       });
 
       setEmployees(prev => prev.map(e => (e.id === updated.id ? updated : e)));
@@ -675,70 +697,88 @@ export default function EmployeesTab({ departments, addOpen = false, setAddOpen,
         )}
         <TextField
           label="Full Name"
-          value={editForm.fullName || ''}
-          onChange={v => setEditForm((f: any) => ({ ...f, fullName: v }))}
+          value={editForm?.fullName || ''}
+          onChange={v => setEditForm(f => f ? ({ ...f, fullName: v }) : f)}
           required
           wide
         />
         <TextField
           label="Designation / Role"
-          value={editForm.jobTitle || ''}
-          onChange={v => setEditForm((f: any) => ({ ...f, jobTitle: v }))}
+          value={editForm?.jobTitle || ''}
+          onChange={v => setEditForm(f => f ? ({ ...f, jobTitle: v }) : f)}
           required
         />
         <SelectField
           label="Department"
-          value={editForm.departmentId || ''}
-          onChange={v => setEditForm((f: any) => ({ ...f, departmentId: v }))}
+          value={editForm?.departmentId || ''}
+          onChange={v => setEditForm(f => f ? ({ ...f, departmentId: v }) : f)}
           options={departments.map(d => ({ label: d.name, value: d.id }))}
         />
         <TextField
           label="Email Address"
           type="email"
-          value={editForm.email || ''}
-          onChange={v => setEditForm((f: any) => ({ ...f, email: v }))}
+          value={editForm?.email || ''}
+          onChange={v => setEditForm(f => f ? ({ ...f, email: v }) : f)}
         />
         <PhoneField
           label="Phone Number"
-          value={editForm.phone || ''}
-          onChange={v => setEditForm((f: any) => ({ ...f, phone: v }))}
+          value={editForm?.phone || ''}
+          onChange={v => setEditForm(f => f ? ({ ...f, phone: v }) : f)}
           underline
         />
         <SelectField
           label="Employment Type"
-          value={editForm.employmentType || 'Full-time'}
-          onChange={v => setEditForm((f: any) => ({ ...f, employmentType: v }))}
+          value={editForm?.employmentType || 'Full-time'}
+          onChange={v => setEditForm(f => f ? ({ ...f, employmentType: v }) : f)}
           options={['Full-time', 'Part-time', 'Contract', 'Consultant']}
         />
         <TextField
           label="Monthly Salary (₹)"
           type="number"
-          value={editForm.salary || ''}
-          onChange={v => setEditForm((f: any) => ({ ...f, salary: v }))}
+          value={editForm?.salary || ''}
+          onChange={v => setEditForm(f => f ? ({ ...f, salary: v }) : f)}
+        />
+        <TextField
+          label="Hired / Joining Date"
+          type="date"
+          value={editForm?.hiredOn || ''}
+          onChange={v => setEditForm(f => f ? ({ ...f, hiredOn: v }) : f)}
+        />
+        <SelectField
+          label="Gender"
+          value={editForm?.gender || 'Female'}
+          onChange={v => setEditForm(f => f ? ({ ...f, gender: v }) : f)}
+          options={['Female', 'Male', 'Other']}
+        />
+        <TextField
+          label="Date of Birth"
+          type="date"
+          value={editForm?.dateOfBirth || ''}
+          onChange={v => setEditForm(f => f ? ({ ...f, dateOfBirth: v }) : f)}
         />
         <SelectField
           label="Status"
-          value={editForm.status || 'Active'}
-          onChange={v => setEditForm((f: any) => ({ ...f, status: v }))}
+          value={editForm?.status || 'Active'}
+          onChange={v => setEditForm(f => f ? ({ ...f, status: v as StaffProfile['status'] }) : f)}
           options={['Active', 'On Leave', 'Inactive']}
         />
         <TextField
           label="Address"
-          value={editForm.address || ''}
-          onChange={v => setEditForm((f: any) => ({ ...f, address: v }))}
+          value={editForm?.address || ''}
+          onChange={v => setEditForm(f => f ? ({ ...f, address: v }) : f)}
           wide
         />
         <TextField
           label="Emergency Contact"
-          value={editForm.emergencyContact || ''}
-          onChange={v => setEditForm((f: any) => ({ ...f, emergencyContact: v }))}
+          value={editForm?.emergencyContact || ''}
+          onChange={v => setEditForm(f => f ? ({ ...f, emergencyContact: v }) : f)}
         />
       </Modal>
 
       {/* Employee Detail Drawer */}
       <DetailDrawer
-        open={!!selectedStaff}
-        onClose={() => setSelectedStaff(null)}
+        open={detailOpen && !!selectedStaff}
+        onClose={() => setDetailOpen(false)}
         title={selectedStaff?.fullName ?? ''}
         subtitle={selectedStaff ? `${selectedStaff.employeeCode} · ${selectedStaff.jobTitle}` : ''}
         accent={ACCENT.hr}

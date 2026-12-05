@@ -306,11 +306,12 @@ def _validate_people_values(db, resource: str, table: Table, values: dict[str, A
         "hr-applicants": ("resume_url",),
         "intern-applications": ("resume_url",),
     }
-    for field in (
-        required_document_fields.get(resource, ())
-        if record_id is None
-        else required_document_fields.get(resource, ())
-    ):
+    document_fields_to_validate = required_document_fields.get(resource, ())
+    if record_id is not None:
+        document_fields_to_validate = tuple(
+            field for field in document_fields_to_validate if field in values
+        )
+    for field in document_fields_to_validate:
         value = effective_values.get(field)
         if value is None or (isinstance(value, str) and not value.strip()):
             raise HTTPException(status_code=422, detail=f"{_camel_case(field)} is required.")

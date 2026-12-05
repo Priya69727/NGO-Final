@@ -3,6 +3,7 @@ import { Plus, Eye, CheckCircle2, AlertCircle, RefreshCw, Download, Upload, User
 import { Avatar, DataTable, DetailDrawer, FilterBar, InfoGrid, Modal, PhoneField, SelectField, StatusBadge, TextAreaField, TextField, ACCENT, type Column } from '../../../components/people';
 import { useToast } from '../../../components/projects/Toast';
 import { peopleApi, type InternApplication, type Department, type StaffProfile } from '../../../services/peopleApi';
+import { isValidEmail } from '../../../lib/validation';
 
 interface Props {
   departments: Department[];
@@ -103,6 +104,10 @@ export default function ApplicationsTab({ departments, mentors, onRefreshStats, 
       !form.graduationYear.trim() || !form.areaOfInterest.trim() || !form.preferredDepartmentId || !form.durationWeeks.trim() ||
       !form.skills.trim() || !form.resumeUrl || !form.notes.trim()) {
       setFormError('All fields are required except no optional fields. Complete name, contact, education, department, duration, skills, resume, and notes.');
+      return;
+    }
+    if (!isValidEmail(form.email)) {
+      setFormError('Enter a valid email address.');
       return;
     }
     setSaving(true);

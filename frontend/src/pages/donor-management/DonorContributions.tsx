@@ -1813,6 +1813,7 @@ export function DonorManagementContributions() {
                   Donor Email (Thank-You Receipt)
                   <input
                     type="email"
+                    maxLength={254}
                     value={contribDonorEmail}
                     onChange={(e) => setContribDonorEmail(e.target.value)}
                     className="form-input mt-1"
@@ -2398,7 +2399,7 @@ export function DonorManagementContributions() {
               </label>
               <label className="form-label">
                 Contact Email
-                <input type="email" name="contactEmail" className="form-input mt-1" defaultValue={showCsrModal.item?.contactEmail ?? ''} />
+                <input type="email" maxLength={254} name="contactEmail" className="form-input mt-1" defaultValue={showCsrModal.item?.contactEmail ?? ''} />
               </label>
             </div>
             <div className="grid grid-cols-4 gap-3">
@@ -2577,7 +2578,7 @@ export function DonorManagementContributions() {
               </label>
               <label className="form-label">
                 Contact Email
-                <input type="email" name="contactEmail" className="form-input mt-1" defaultValue={showForeignModal.item?.contactEmail ?? ''} />
+                <input type="email" maxLength={254} name="contactEmail" className="form-input mt-1" defaultValue={showForeignModal.item?.contactEmail ?? ''} />
               </label>
               <label className="form-label">
                 Contact Phone
@@ -2742,7 +2743,7 @@ export function DonorManagementContributions() {
               </label>
               <label className="form-label">
                 Contact Email
-                <input type="email" name="contactEmail" className="form-input mt-1" defaultValue={showNgoModal.item?.contactEmail ?? ''} />
+                <input type="email" maxLength={254} name="contactEmail" className="form-input mt-1" defaultValue={showNgoModal.item?.contactEmail ?? ''} />
               </label>
               <label className="form-label">
                 Contact Phone

@@ -23,6 +23,7 @@ import {
   StatusBadge,
   statusToneFor,
 } from './sharedUi';
+import { isValidEmail } from '../../lib/validation';
 
 const DONOR_TYPES: DonorType[] = ['Individual', 'Corporate', 'Foundation', 'Government', 'Other'];
 const RELATIONSHIP_STATUSES = ['New', 'Active', 'Engaged', 'Retention', 'Lapsed'];
@@ -136,6 +137,10 @@ export function DonorManagementDirectory() {
       setFormError('Donor name is required.');
       return;
     }
+    if (email && !isValidEmail(email)) {
+      setFormError('Enter a valid email address.');
+      return;
+    }
 
     setSaving(true);
     try {
@@ -177,6 +182,11 @@ export function DonorManagementDirectory() {
     const cause = String(form.get('cause') ?? '').trim();
     const whatsappOptIn = form.get('whatsappOptIn') === 'on';
     const notes = String(form.get('notes') ?? '').trim();
+
+    if (email && !isValidEmail(email)) {
+      setFormError('Enter a valid email address.');
+      return;
+    }
 
     setSaving(true);
     try {
@@ -404,7 +414,7 @@ export function DonorManagementDirectory() {
             <div className="grid grid-cols-2 gap-3">
               <label className="form-label">
                 Email (for thank-you receipts)
-                <input type="email" name="email" className="form-input mt-1" placeholder="donor@domain.org" />
+                <input type="email" maxLength={254} name="email" className="form-input mt-1" placeholder="donor@domain.org" />
               </label>
               <label className="form-label">
                 Phone
@@ -469,7 +479,7 @@ export function DonorManagementDirectory() {
             <div className="grid grid-cols-2 gap-3">
               <label className="form-label">
                 Email
-                <input type="email" name="email" className="form-input mt-1" defaultValue={editingDonor.email ?? ''} />
+                <input type="email" maxLength={254} name="email" className="form-input mt-1" defaultValue={editingDonor.email ?? ''} />
               </label>
               <label className="form-label">
                 Phone

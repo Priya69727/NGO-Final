@@ -3,6 +3,7 @@ import { Plus, Eye, UserCheck, CheckCircle2, AlertCircle, RefreshCw, FileText, C
 import { Avatar, DataTable, DetailDrawer, FilterBar, InfoGrid, Modal, PhoneField, SelectField, StatusBadge, TextAreaField, TextField, ACCENT, type Column } from '../../../components/people';
 import { peopleApi, type HrApplicant, type HrRequirement, type Department } from '../../../services/peopleApi';
 import HrProjectNotifications from '../../../components/resources/HrProjectNotifications';
+import { isValidEmail } from '../../../lib/validation';
 interface Props {
   departments: Department[];
   requirements: HrRequirement[];
@@ -116,7 +117,7 @@ export default function RecruitmentTab({ departments, requirements, activeRequir
       setFormError('Applicant full name is required.');
       return;
     }
-    if (!form.email.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email)) {
+    if (!isValidEmail(form.email)) {
       setFormError('A valid email address is required.');
       return;
     }

@@ -4,6 +4,7 @@ import { ArrowLeft, ArrowUpRight, BriefcaseBusiness, CheckCircle2, Clock3, MapPi
 import PhoneField from '../components/people/PhoneField';
 import { useToast } from '../components/projects/Toast';
 import { peopleApi, type PeopleOpportunity } from '../services/peopleApi';
+import { isValidEmail } from '../lib/validation';
 
 const emptyApplication = {
   fullName: '',
@@ -42,7 +43,7 @@ export default function PublicOpportunityPage() {
     event.preventDefault();
     setApplicationError('');
     if (!form.fullName.trim()) { setApplicationError('Enter your full name.'); return; }
-    if (!form.email.trim()) { setApplicationError('Enter your email address.'); return; }
+    if (!isValidEmail(form.email)) { setApplicationError('Enter a valid email address.'); return; }
     if (!form.phone) { setApplicationError('Enter a valid phone number.'); return; }
     if (opportunity?.opportunityType === 'Internship' && (!form.college.trim() || !form.degree.trim())) { setApplicationError('College / university and degree / course are required.'); return; }
     if (opportunity?.opportunityType === 'Job' && (!form.degree.trim() || !form.experienceYears)) { setApplicationError('Qualification and years of experience are required.'); return; }

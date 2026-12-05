@@ -4,8 +4,8 @@ import { ArrowRight, Eye, EyeOff, Lock, LogIn, Mail } from 'lucide-react';
 import AuthShell from '../components/AuthShell';
 import { useAuth } from '../context/AuthContext';
 import { DEMO_ACCOUNTS } from '../lib/demoAccounts';
+import { isValidEmail } from '../lib/validation';
 
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const REMEMBERED_EMAIL_KEY = 'ngo.login.email';
 
 export default function Login() {
@@ -29,7 +29,7 @@ export default function Login() {
     const normalizedEmail = email.trim().toLowerCase();
     const nextErrors: { email?: string; password?: string } = {};
     if (!normalizedEmail) nextErrors.email = 'Email address is required.';
-    else if (!EMAIL_RE.test(normalizedEmail)) nextErrors.email = 'Enter a valid email address.';
+    else if (!isValidEmail(normalizedEmail)) nextErrors.email = 'Enter a valid email address.';
     if (!password) nextErrors.password = 'Password is required.';
     setFieldErrors(nextErrors);
     setError('');
@@ -57,7 +57,7 @@ export default function Login() {
           <label htmlFor="login-email" className="form-label">Email address</label>
           <div className="relative">
             <Mail size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" aria-hidden="true" />
-            <input id="login-email" type="email" autoComplete="email" className="form-input" style={{ paddingLeft: 36 }}
+            <input id="login-email" type="email" maxLength={254} autoComplete="email" className="form-input" style={{ paddingLeft: 36 }}
               placeholder="you@organisation.org" value={email} onChange={event => { setEmail(event.target.value); setFieldErrors(current => ({ ...current, email: undefined })); }}
               aria-invalid={!!fieldErrors.email} aria-describedby={fieldErrors.email ? 'login-email-error' : undefined} disabled={busy} />
           </div>

@@ -10,12 +10,12 @@ import { useToast } from '../../../../components/projects/Toast';
 import { useRole } from '../../../../context/RoleContext';
 import { addPartner, assignTeamMember, removePartner, unassignTeamMember } from '../../../../services/projectApi';
 import { inr, num } from '../../../../lib/format';
+import { isValidEmail } from '../../../../lib/validation';
 import type { Partner, TeamMember } from '../../../../types/project';
 import type { TabProps } from '../tabTypes';
 
 const GROUPS: TeamMember['group'][] = ['Core', 'Advisory', 'Working'];
 const PARTNER_TYPES: Partner['type'][] = ['Organisation', 'NGO', 'Research Body', 'Government Body'];
-const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export default function TeamTab({ project: p, reload }: TabProps) {
   const toast = useToast();
@@ -117,9 +117,9 @@ function AssignModal({ group, onClose, onSave }: { group: TeamMember['group']; o
     const e: Record<string, string> = {};
     if (!f.name.trim()) e.name = 'Name is required';
     if (!f.role.trim()) e.role = 'Role is required';
-    if (f.email && !EMAIL.test(f.email)) e.email = 'Enter a valid email';
+    if (f.email.trim() && !isValidEmail(f.email)) e.email = 'Enter a valid email';
     setErr(e);
-    if (!Object.keys(e).length) void onSave({ ...f, organisation: f.organisation || undefined, email: f.email || undefined });
+    if (!Object.keys(e).length) void onSave({ ...f, organisation: f.organisation || undefined, email: f.email.trim() || undefined });
   };
   return (
     <Modal open title="Assign team member" onClose={onClose} footer={<><button type="button" className="btn-secondary" onClick={onClose}>Cancel</button><button type="button" className="btn-primary" onClick={submit}>Assign</button></>}>
@@ -128,7 +128,7 @@ function AssignModal({ group, onClose, onSave }: { group: TeamMember['group']; o
         <FormField label="Role / designation" required error={err.role}><TextInput value={f.role} onChange={e => setF({ ...f, role: e.target.value })} invalid={!!err.role} /></FormField>
         <FormField label="Team"><SelectInput value={f.group} onChange={e => setF({ ...f, group: e.target.value as TeamMember['group'] })}>{GROUPS.map(g => <option key={g}>{g}</option>)}</SelectInput></FormField>
         <FormField label="Organisation (optional)"><TextInput value={f.organisation} onChange={e => setF({ ...f, organisation: e.target.value })} /></FormField>
-        <FormField label="Email (optional)" error={err.email} className="sm:col-span-2"><TextInput type="email" value={f.email} onChange={e => setF({ ...f, email: e.target.value })} invalid={!!err.email} /></FormField>
+        <FormField label="Email (optional)" error={err.email} className="sm:col-span-2"><TextInput type="email" maxLength={254} value={f.email} onChange={e => setF({ ...f, email: e.target.value })} invalid={!!err.email} /></FormField>
       </div>
     </Modal>
   );

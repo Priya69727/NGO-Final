@@ -592,6 +592,28 @@ def test_shared_people_tasks_calendar_and_public_opportunities(client, db_sessio
     assert employee.json()["bankAccountNumber"] == "001234567890"
 
     with db_session_factory() as db:
+        db.execute(
+            text("UPDATE staff_profiles SET pan_card_url = NULL WHERE id = :id"),
+            {"id": employee.json()["id"]},
+        )
+        db.commit()
+
+    updated_employee = client.patch(
+        f"/api/staff/{employee.json()['id']}",
+        json={
+            "address": "Updated employee address",
+            "dateOfBirth": "1992-04-15",
+            "gender": "Other",
+        },
+    )
+    assert updated_employee.status_code == 200, updated_employee.text
+    persisted_employee = client.get(f"/api/staff/{employee.json()['id']}")
+    assert persisted_employee.status_code == 200
+    assert persisted_employee.json()["address"] == "Updated employee address"
+    assert persisted_employee.json()["dateOfBirth"] == "1992-04-15"
+    assert persisted_employee.json()["gender"] == "Other"
+
+    with db_session_factory() as db:
         admin = db.query(User).filter_by(email="admin@ngo.org").one()
         staff_id = str(uuid4())
         db.execute(

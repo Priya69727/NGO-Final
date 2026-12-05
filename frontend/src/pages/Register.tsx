@@ -3,8 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { ArrowLeft, ArrowRight, Eye, EyeOff, Lock, Mail, UserRound } from 'lucide-react';
 import AuthShell from '../components/AuthShell';
 import { useAuth } from '../context/AuthContext';
-
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+import { isValidEmail } from '../lib/validation';
 
 export default function Register() {
   const navigate = useNavigate();
@@ -23,7 +22,7 @@ export default function Register() {
     const normalizedName = fullName.trim();
     const normalizedEmail = email.trim().toLowerCase();
     if (normalizedName.length < 2) return setError('Enter your full name.');
-    if (!EMAIL_RE.test(normalizedEmail)) return setError('Enter a valid email address.');
+    if (!isValidEmail(normalizedEmail)) return setError('Enter a valid email address.');
     if (password.length < 12) return setError('Use a password with at least 12 characters.');
     if (new TextEncoder().encode(password).length > 128) return setError('Password must be 128 bytes or less.');
     if (password !== confirmPassword) return setError('Passwords do not match.');
@@ -55,7 +54,7 @@ export default function Register() {
           <label htmlFor="register-email" className="form-label">Email address</label>
           <div className="relative">
             <Mail size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" aria-hidden="true" />
-            <input id="register-email" type="email" autoComplete="email" className="form-input" style={{ paddingLeft: 36 }} placeholder="you@organisation.org"
+            <input id="register-email" type="email" maxLength={254} autoComplete="email" className="form-input" style={{ paddingLeft: 36 }} placeholder="you@organisation.org"
               value={email} onChange={event => setEmail(event.target.value)} disabled={busy} required />
           </div>
         </div>

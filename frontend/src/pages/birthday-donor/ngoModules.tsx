@@ -470,7 +470,7 @@ export function BirthdayProjectProfiles() {
               <label className="form-label">Birthday / Occasion Date<input type="date" name="birthDate" className="form-input mt-1" defaultValue="1990-10-15" /></label>
               <label className="form-label">Phone<input name="phone" className="form-input mt-1" placeholder="+91 98765 00000" /></label>
             </div>
-            <label className="form-label">Email<input type="email" name="email" className="form-input mt-1" placeholder="supporter@example.com" /></label>
+            <label className="form-label">Email<input type="email" maxLength={254} name="email" className="form-input mt-1" placeholder="supporter@example.com" /></label>
             <label className="form-label">Cause Interests<input required name="interest" className="form-input mt-1" placeholder="e.g. Education, Child nutrition, Health" /></label>
             <button type="submit" className="btn-primary w-full justify-center mt-3"><Plus size={15} /> Save Profile</button>
           </form>

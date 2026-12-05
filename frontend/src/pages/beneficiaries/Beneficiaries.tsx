@@ -26,6 +26,7 @@ import {
   apiUpdate,
   apiRequest,
 } from "../../services/apiClient"
+import { isValidEmail } from "../../lib/validation"
 
 type Beneficiary = {
   id: string
@@ -425,12 +426,18 @@ export default function BeneficiariesPage() {
 
   const saveBeneficiary = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
-    setSaving(true)
     setError("")
 
     const data = new FormData(event.currentTarget)
 
     const fullName = String(data.get("fullName") || "").trim()
+    const email = String(data.get("email") || "").trim()
+    if (email && !isValidEmail(email)) {
+      setError("Enter a valid email address.")
+      return
+    }
+
+    setSaving(true)
     const dateOfBirth = String(data.get("dateOfBirth") || "")
     const projectId = String(data.get("projectId") || "")
     const category = String(data.get("category") || "")
@@ -445,7 +452,7 @@ export default function BeneficiariesPage() {
       dateOfBirth: dateOfBirth || null,
       gender: String(data.get("gender") || "") || null,
       phone: String(data.get("phone") || "").trim() || null,
-      email: String(data.get("email") || "").trim() || null,
+      email: email || null,
       address: String(data.get("address") || "").trim() || null,
       city: String(data.get("city") || "").trim() || null,
       district: String(data.get("district") || "").trim() || null,
@@ -867,6 +874,7 @@ export default function BeneficiariesPage() {
                   <input
                     name="email"
                     type="email"
+                    maxLength={254}
                     className={`${inputClass} mt-1.5`}
                     defaultValue={editing?.email || ""}
                     placeholder="name@example.com"
