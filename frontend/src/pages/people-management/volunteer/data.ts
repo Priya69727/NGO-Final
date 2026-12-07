@@ -12,8 +12,8 @@ export interface Volunteer {
   skills: string[]; availability: string[]; hours: number; tasksDone: number; tasksTotal: number; rating: number;
   feedback: { date: string; text: string }[]; history: { date: string; event: string }[]; ratingReviews?: RatingReview[];
 }
-export interface VApplication { id: string; name: string; email: string; skills: string[]; motivation: string; appliedOn: string; status: AppStatus; customAnswers?: ApplicationAnswer[] }
-export interface Assignment { id: string; volunteerId: string; kind: 'Project' | 'Event'; target: string; role: string; date: string; status: 'Upcoming' | 'Ongoing' | 'Completed' | 'Cancelled'; responsibilities: string }
+export interface VApplication { id: string; name: string; email: string; targetKind?: 'Project' | 'Event' | 'General'; targetId?: string | null; targetLabel?: string; skills: string[]; motivation: string; appliedOn: string; status: AppStatus; customAnswers?: ApplicationAnswer[] }
+export interface Assignment { id: string; volunteerId: string; kind: 'Project' | 'Event'; target: string; targetId?: string; role: string; date: string; status: 'Upcoming' | 'Ongoing' | 'Completed' | 'Cancelled'; responsibilities: string }
 export interface AttendanceRec { id: string; volunteerId: string; date: string; kind: 'Event' | 'Project'; target: string; status: 'Present' | 'Absent' | 'Half Day' | 'Late' | 'Leave' | 'Holiday'; hours: number }
 export interface Recognition { id: string; volunteerId: string; title: string; kind: 'Certificate' | 'Award' | 'Recognition'; date: string }
 

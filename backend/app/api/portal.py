@@ -17,6 +17,25 @@ router = APIRouter(prefix="/api/portal", tags=["volunteer portal"])
 PORTAL_ROLES = {"Member", "Volunteer"}
 OPEN_APPLICATION = ("New", "Applied", "Under Review", "Approved")
 DISPLAY_STATUS = {"New": "Pending", "Applied": "Pending", "Under Review": "Under review", "Approved": "Approved", "Rejected": "Rejected"}
+AVAILABILITY_DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+AVAILABILITY_TIMES = ("Morning", "Afternoon", "Evening")
+AVAILABILITY_SLOTS = tuple(f"{day}-{time}" for day in AVAILABILITY_DAYS for time in AVAILABILITY_TIMES)
+DAY_ALIASES = {**{day: day for day in AVAILABILITY_DAYS}, **dict(zip(("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"), AVAILABILITY_DAYS))}
+
+
+def _normalize_availability(value: str) -> str:
+    slots = {slot.strip() for slot in value.split(",") if slot.strip()}
+    invalid = slots.difference(AVAILABILITY_SLOTS)
+    if invalid:
+        raise HTTPException(422, f"Invalid availability slot(s): {', '.join(sorted(invalid))}.")
+    return ", ".join(slot for slot in AVAILABILITY_SLOTS if slot in slots)
+
+
+def _legacy_availability(unavailable_days: list[str] | None) -> str:
+    unavailable = {DAY_ALIASES[day] for day in unavailable_days or [] if day in DAY_ALIASES}
+    if not unavailable:
+        return ""
+    return ", ".join(slot for slot in AVAILABILITY_SLOTS if slot.split("-", 1)[0] not in unavailable)
 
 
 def _guard(user) -> None:
@@ -58,11 +77,12 @@ def _sync_role(db, user, profile) -> None:
 
 
 def _profile_json(p, user) -> dict:
+    availability = p.get("availability") or _legacy_availability(p.get("unavailable_days"))
     return {
         "id": str(p["id"]), "fullName": p["full_name"], "email": p["email"] or user.email, "phone": p["phone"] or "",
         "location": p.get("city") or "", "about": p.get("about") or "", "skills": list(p["skills"] or []),
-        "communityVisible": bool(p.get("community_visible", True)),
-        "unavailableDays": list(p.get("unavailable_days") or []), "status": p["status"], "joinedOn": _iso(p["joined_on"]), "role": user.role,
+        "availability": _normalize_availability(availability), "communityVisible": bool(p.get("community_visible", True)),
+        "status": p["status"], "joinedOn": _iso(p["joined_on"]), "role": user.role,
     }
 
 
@@ -108,6 +128,7 @@ class ProfileUpdate(BaseModel):
     location: str | None = Field(default=None, max_length=120)
     about: str | None = Field(default=None, max_length=1000)
     skills: list[str] | None = None
+    availability: str | None = Field(default=None, max_length=1000)
     unavailable_days: list[str] | None = Field(default=None, alias="unavailableDays")
     community_visible: bool | None = Field(default=None, alias="communityVisible")
     model_config = {"populate_by_name": True}
@@ -119,9 +140,17 @@ def update_me(body: ProfileUpdate, user: CurrentUser, db: DbSession):
     p = _profile(db, user)
     if not p:
         raise HTTPException(404, "No volunteer profile for this account.")
+    if body.about is not None:
+        about_lines = [line.strip() for line in body.about.splitlines() if line.strip()]
+        if len(about_lines) < 4:
+            raise HTTPException(400, "About Me is required and must contain at least 4 lines.")
+    availability = body.availability
+    if availability is None and body.unavailable_days is not None:
+        availability = _legacy_availability(body.unavailable_days)
     columns = {"full_name": body.full_name, "phone": body.phone, "city": body.location, "about": body.about,
                "skills": [s.strip() for s in body.skills if s.strip()][:40] if body.skills is not None else None,
-               "unavailable_days": body.unavailable_days, "community_visible": body.community_visible}
+               "availability": _normalize_availability(availability) if availability is not None else None,
+               "community_visible": body.community_visible}
     values = {k: v for k, v in columns.items() if v is not None}
     if values:
         sets = ", ".join(f"{k} = :{k}" for k in values)
@@ -292,7 +321,13 @@ def contributions(user: CurrentUser, db: DbSession):
     _guard(user)
     p = _profile(db, user, create=False)
     if not p:
-        return {"items": [], "monthly": [], "byKind": []}
+        return {
+            "items": [],
+            "monthly": [],
+            "byKind": [],
+            "summary": {"currentMonth": 0, "previousMonth": 0, "currentYear": 0, "previousYear": 0, "attendanceRate": 0},
+            "recognitions": [],
+        }
     rows = db.execute(
         text(
             """SELECT att.attendance_date, att.status, att.hours, att.assignment_kind, att.target_label, a.role_title
@@ -313,11 +348,39 @@ def contributions(user: CurrentUser, db: DbSession):
         text("SELECT assignment_kind AS kind, SUM(hours) AS hours FROM volunteer_attendance WHERE volunteer_id=:v AND status IN ('Present','Late') GROUP BY 1 ORDER BY 2 DESC"),
         {"v": p["id"]},
     ).mappings().all()
+    summary = db.execute(
+        text(
+            """SELECT
+                   COALESCE(SUM(hours) FILTER (WHERE status IN ('Present','Late') AND attendance_date >= date_trunc('month', now())), 0) AS current_month,
+                   COALESCE(SUM(hours) FILTER (WHERE status IN ('Present','Late') AND attendance_date >= date_trunc('month', now()) - interval '1 month' AND attendance_date < date_trunc('month', now())), 0) AS previous_month,
+                   COALESCE(SUM(hours) FILTER (WHERE status IN ('Present','Late') AND attendance_date >= date_trunc('year', now())), 0) AS current_year,
+                   COALESCE(SUM(hours) FILTER (WHERE status IN ('Present','Late') AND attendance_date >= date_trunc('year', now()) - interval '1 year' AND attendance_date < date_trunc('year', now())), 0) AS previous_year,
+                   COUNT(*) AS attendance_records,
+                   COUNT(*) FILTER (WHERE status IN ('Present','Late')) AS attended_records
+               FROM volunteer_attendance WHERE volunteer_id = :v"""
+        ),
+        {"v": p["id"]},
+    ).mappings().one()
+    recognitions = db.execute(
+        text("SELECT title, recognition_type, issued_on FROM volunteer_recognitions WHERE volunteer_id = :v ORDER BY issued_on DESC, created_at DESC"),
+        {"v": p["id"]},
+    ).mappings().all()
     return {
         "items": [{"date": _iso(r["attendance_date"]), "name": r["target_label"] or "Volunteering", "kind": r["assignment_kind"], "role": r["role_title"] or "Volunteer",
                    "hours": float(r["hours"]), "status": r["status"]} for r in rows],
         "monthly": [{"month": r["month"], "hours": float(r["hours"])} for r in monthly],
         "byKind": [{"kind": r["kind"], "hours": float(r["hours"])} for r in kinds],
+        "summary": {
+            "currentMonth": float(summary["current_month"]),
+            "previousMonth": float(summary["previous_month"]),
+            "currentYear": float(summary["current_year"]),
+            "previousYear": float(summary["previous_year"]),
+            "attendanceRate": round(summary["attended_records"] / summary["attendance_records"] * 100, 1) if summary["attendance_records"] else 0,
+        },
+        "recognitions": [
+            {"title": row["title"], "type": row["recognition_type"], "issuedOn": _iso(row["issued_on"])}
+            for row in recognitions
+        ],
     }
 
 

@@ -431,6 +431,9 @@ export interface VolunteerApplication {
   id: string;
   fullName: string;
   email: string;
+  targetKind?: 'Project' | 'Event' | 'General';
+  targetId?: string | null;
+  targetLabel?: string;
   phone?: string;
   skills?: string[];
   motivation?: string;

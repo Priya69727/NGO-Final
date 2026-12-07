@@ -264,7 +264,64 @@ def _values(table: Table, payload: dict[str, Any], *, inserting: bool) -> dict[s
     return values
 
 
+def _validate_volunteer_assignment_application(db, values: dict[str, Any]) -> None:
+    assignment_kind = values.get("assignment_kind") or "Project"
+    if assignment_kind not in {"Project", "Event"}:
+        raise HTTPException(
+            status_code=422,
+            detail="Assignments must be linked to a project or event the volunteer applied for.",
+        )
+
+    target_field = "project_id" if assignment_kind == "Project" else "event_id"
+    target_id = values.get(target_field)
+    if not target_id:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Select a {assignment_kind.lower()} the volunteer applied for.",
+        )
+
+    volunteer_table = _table(db, "volunteers")
+    volunteer = db.execute(
+        select(volunteer_table.c.user_id, volunteer_table.c.email).where(
+            volunteer_table.c.id == values.get("volunteer_id")
+        )
+    ).mappings().first()
+    if volunteer is None:
+        raise HTTPException(status_code=404, detail="Volunteer profile not found.")
+
+    application_table = _table(db, "volunteer-applications")
+    identity_conditions = []
+    if volunteer.get("user_id"):
+        identity_conditions.append(application_table.c.user_id == volunteer["user_id"])
+    if volunteer.get("email"):
+        identity_conditions.append(
+            func.lower(application_table.c.email) == volunteer["email"].strip().lower()
+        )
+    if not identity_conditions:
+        raise HTTPException(
+            status_code=409,
+            detail="The volunteer has no application linked to their profile.",
+        )
+
+    conditions = [
+        func.lower(application_table.c.target_kind) == assignment_kind.lower(),
+        application_table.c.target_id == target_id,
+        func.lower(application_table.c.status) != "rejected",
+        or_(*identity_conditions),
+    ]
+    if db.scalar(select(application_table.c.id).where(*conditions).limit(1)) is None:
+        raise HTTPException(
+            status_code=409,
+            detail="A volunteer can only be assigned to a project or event they applied for.",
+        )
+
+
 def _validate_people_values(db, resource: str, table: Table, values: dict[str, Any], record_id: str | None = None) -> None:
+    if resource == "volunteers" and "availability" in values:
+        raise HTTPException(
+            status_code=403,
+            detail="Volunteer availability can only be changed from the volunteer profile.",
+        )
     effective_values = dict(values)
     if record_id is not None:
         key = next(iter(table.primary_key.columns))
@@ -392,6 +449,9 @@ def _validate_people_values(db, resource: str, table: Table, values: dict[str, A
         ends_on = effective_values.get("ends_on")
         if starts_on and ends_on and ends_on < starts_on:
             raise HTTPException(status_code=422, detail="Assignment end date cannot be earlier than its start date.")
+        assignment_fields = {"volunteer_id", "project_id", "event_id", "assignment_kind"}
+        if record_id is None or assignment_fields.intersection(values):
+            _validate_volunteer_assignment_application(db, effective_values)
 
     if resource == "staff-payroll" and record_id is None:
         staff_id = effective_values.get("staff_id")

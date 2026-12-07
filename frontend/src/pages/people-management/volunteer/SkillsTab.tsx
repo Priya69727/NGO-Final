@@ -3,7 +3,7 @@ import { Avatar, DataTable, SelectField, SectionTitle, ACCENT, type Column } fro
 import { DAYS, SKILLS, SLOTS, type Volunteer } from './data';
 import { AvailabilityGrid } from './ListTab';
 
-export default function SkillsTab({ volunteers, onToggle }: { volunteers: Volunteer[]; onToggle: (id: string, key: string) => void }) {
+export default function SkillsTab({ volunteers }: { volunteers: Volunteer[] }) {
   const [skill, setSkill] = useState('Any skill'); const [day, setDay] = useState('Any day'); const [slot, setSlot] = useState('Any time'); const [selId, setSelId] = useState(volunteers[0]?.id ?? '');
   const sel = volunteers.find(v => v.id === selId);
   const matches = volunteers.filter(v => v.status === 'Active' && (skill === 'Any skill' || v.skills.includes(skill)) &&
@@ -27,8 +27,8 @@ export default function SkillsTab({ volunteers, onToggle }: { volunteers: Volunt
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
         <div className="card"><div className="card-header"><h2 className="card-title">Skills</h2></div>
           <div className="card-body flex flex-wrap gap-2">{SKILLS.map(s => { const n = volunteers.filter(v => v.skills.includes(s)).length; return <button key={s} onClick={() => setSkill(s)} className="badge badge-teal hover:opacity-80">{s} · {n}</button>; })}</div></div>
-        <div className="card lg:col-span-2"><div className="card-header"><h2 className="card-title">Availability</h2><div className="w-48"><SelectField label="Choose volunteer" hideLabel value={selId} onChange={setSelId} options={volunteers.map(v => ({ label: `${v.displayId} - ${v.name}`, value: v.id }))} /></div></div>
-          <div className="card-body">{sel && <><SectionTitle>{sel.name} — click a cell to toggle</SectionTitle><AvailabilityGrid slots={sel.availability} onToggle={k => onToggle(sel.id, k)} /></>}</div></div>
+        <div className="card lg:col-span-2"><div className="card-header"><h2 className="card-title">Volunteer availability</h2><div className="w-48"><SelectField label="Choose volunteer" hideLabel value={selId} onChange={setSelId} options={volunteers.map(v => ({ label: `${v.displayId} - ${v.name}`, value: v.id }))} /></div></div>
+          <div className="card-body">{sel && <><SectionTitle>{sel.name} — shared from the volunteer profile</SectionTitle><AvailabilityGrid slots={sel.availability} /></>}</div></div>
       </div>
     </div>
   );
