@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react';
-import { Plus, Eye, Edit3, CheckCircle2, AlertCircle, RefreshCw, DollarSign, Calendar, Award, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Plus, Eye, Edit3, CheckCircle2, AlertCircle, RefreshCw, DollarSign, Calendar, Award, X, Download } from 'lucide-react';
 import { Avatar, DataTable, DetailDrawer, FilterBar, InfoGrid, Modal, PhoneField, SectionTitle, SelectField, StatusBadge, SubTabs, TextField, ACCENT, type Column } from '../../../components/people';
 import { peopleApi, type StaffProfile, type Department, type StaffLeaveApplication, type StaffPerformanceReview, type StaffPayrollRecord } from '../../../services/peopleApi';
 import { getIndianNationalHolidays } from '../../../data/nationalHolidays';
+import { printEmployeeReport } from '../../../lib/employeeReport';
 
 interface Props {
   departments: Department[];
@@ -12,6 +13,7 @@ interface Props {
 }
 
 const SUB_TABS = ['Personal Details', 'Employment Info', 'Qualifications', 'Documents & Banking', 'Leave History', 'Performance', 'Salary & Payroll'];
+const EMPLOYEE_DOCUMENT_ACCEPT = '.pdf,.png,.jpg,.jpeg,.jpe,.jfif,.webp,.gif,.bmp,.dib,.tif,.tiff,.avif,.heic,.heif,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.odt,.ods,.odp,.rtf,.txt,.csv';
 
 type EmployeeDocumentField = 'aadhaarCardUrl' | 'panCardUrl' | 'resumeUrl' | 'otherDocuments';
 
@@ -60,6 +62,10 @@ export default function EmployeesTab({ departments, addOpen = false, setAddOpen,
   const [staffPerformance, setStaffPerformance] = useState<StaffPerformanceReview[]>([]);
   const [staffPayroll, setStaffPayroll] = useState<StaffPayrollRecord[]>([]);
   const [subLoading, setSubLoading] = useState(false);
+  const [subError, setSubError] = useState('');
+  const detailRequestId = useRef(0);
+  const [profileDocumentError, setProfileDocumentError] = useState('');
+  const [profileDocumentUploading, setProfileDocumentUploading] = useState(false);
 
   // Add Modal state
   const [localAddOpen, setLocalAddOpen] = useState(false);
@@ -80,6 +86,13 @@ export default function EmployeesTab({ departments, addOpen = false, setAddOpen,
   const [editOpen, setEditOpen] = useState(false);
   const [editForm, setEditForm] = useState<any>({});
   const [editError, setEditError] = useState('');
+  const [emergencyContactEdited, setEmergencyContactEdited] = useState(false);
+  const [editUploadingDocuments, setEditUploadingDocuments] = useState<Record<EmployeeDocumentField, boolean>>({
+    aadhaarCardUrl: false,
+    panCardUrl: false,
+    resumeUrl: false,
+    otherDocuments: false,
+  });
 
   const fetchEmployees = async () => {
     setLoading(true);
@@ -125,12 +138,50 @@ export default function EmployeesTab({ departments, addOpen = false, setAddOpen,
     }
   };
 
+  const uploadProfileDocument = async (field: Exclude<EmployeeDocumentField, 'otherDocuments'>, file: File) => {
+    if (!selectedStaff) return;
+    setProfileDocumentError('');
+    setProfileDocumentUploading(true);
+    try {
+      const uploaded = await peopleApi.uploadFile(file);
+      const updated = await peopleApi.updateEmployee(selectedStaff.id, { [field]: uploaded.url });
+      setEmployees(current => current.map(employee => employee.id === updated.id ? updated : employee));
+      setSelectedStaff(updated);
+      showNotification(`${uploaded.originalName} added to ${updated.fullName}'s profile.`);
+    } catch (err) {
+      setProfileDocumentError(err instanceof Error ? err.message : 'Document upload failed.');
+    } finally {
+      setProfileDocumentUploading(false);
+    }
+  };
+
+  const uploadOtherProfileDocuments = async (files: File[]) => {
+    if (!selectedStaff || !files.length) return;
+    setProfileDocumentError('');
+    setProfileDocumentUploading(true);
+    try {
+      const documents = [...(selectedStaff.otherDocuments ?? [])];
+      for (const file of files) {
+        const uploaded = await peopleApi.uploadFile(file);
+        documents.push({ name: uploaded.originalName, url: uploaded.url });
+      }
+      const updated = await peopleApi.updateEmployee(selectedStaff.id, { otherDocuments: documents });
+      setEmployees(current => current.map(employee => employee.id === updated.id ? updated : employee));
+      setSelectedStaff(updated);
+      showNotification(`${files.length} scanned document${files.length === 1 ? '' : 's'} added to ${updated.fullName}'s profile.`);
+    } catch (err) {
+      setProfileDocumentError(err instanceof Error ? err.message : 'Document upload failed.');
+    } finally {
+      setProfileDocumentUploading(false);
+    }
+  };
+
   const documentField = (label: string, field: Exclude<EmployeeDocumentField, 'otherDocuments'>) => (
     <label className="form-label">
       {label}
       <input
         type="file"
-        accept=".pdf,.jpg,.jpeg,.png,.webp"
+        accept={EMPLOYEE_DOCUMENT_ACCEPT}
         className="application-underline form-input mt-1 !py-2 text-xs"
         disabled={uploadingDocuments[field]}
         required={!form[field]}
@@ -150,25 +201,87 @@ export default function EmployeesTab({ departments, addOpen = false, setAddOpen,
     </label>
   );
 
-  // When an employee is selected, fetch their leaves, performance reviews, and payroll history
-  const openDetail = async (staff: StaffProfile) => {
-    setSelectedStaff(staff);
-    setSubTab(SUB_TABS[0]);
+  const editDocumentField = (label: string, field: Exclude<EmployeeDocumentField, 'otherDocuments'>) => (
+    <div>
+      <label className="form-label" htmlFor={`edit-employee-${field}`}>{label}</label>
+      <input
+        id={`edit-employee-${field}`}
+        type="file"
+        accept={EMPLOYEE_DOCUMENT_ACCEPT}
+        className="form-input mt-1 !py-2 text-xs"
+        disabled={editUploadingDocuments[field]}
+        onChange={event => {
+          const file = event.currentTarget.files?.[0];
+          event.currentTarget.value = '';
+          if (!file) return;
+          setEditError('');
+          setEditUploadingDocuments(current => ({ ...current, [field]: true }));
+          void peopleApi.uploadFile(file)
+            .then(uploaded => setEditForm((current: any) => ({ ...current, [field]: uploaded.url })))
+            .catch(error => setEditError(error instanceof Error ? error.message : 'Document upload failed.'))
+            .finally(() => setEditUploadingDocuments(current => ({ ...current, [field]: false })));
+        }}
+      />
+      {editUploadingDocuments[field] ? (
+        <span className="mt-1 block text-xs text-teal-700">Uploading…</span>
+      ) : editForm[field] ? (
+        <a href={editForm[field]} target="_blank" rel="noreferrer" className="mt-1 inline-block text-xs font-semibold text-blue-700 hover:underline">
+          View current document
+        </a>
+      ) : (
+        <span className="mt-1 block text-xs font-normal text-slate-400">No document uploaded</span>
+      )}
+    </div>
+  );
+
+  const uploadEditOtherDocuments = (files: File[]) => {
+    if (!files.length) return;
+    setEditError('');
+    setEditUploadingDocuments(current => ({ ...current, otherDocuments: true }));
+    void (async () => {
+      for (const file of files) {
+        const uploaded = await peopleApi.uploadFile(file);
+        setEditForm((current: any) => ({
+          ...current,
+          otherDocuments: [...(current.otherDocuments ?? []), { name: uploaded.originalName, url: uploaded.url }],
+        }));
+      }
+    })()
+      .catch(error => setEditError(error instanceof Error ? error.message : 'Document upload failed.'))
+      .finally(() => setEditUploadingDocuments(current => ({ ...current, otherDocuments: false })));
+  };
+
+  const loadStaffHistory = async (staff: StaffProfile) => {
+    const requestId = ++detailRequestId.current;
     setSubLoading(true);
+    setSubError('');
+    setStaffLeaves([]);
+    setStaffPerformance([]);
+    setStaffPayroll([]);
     try {
       const [leavesRes, perfRes, payrollRes] = await Promise.all([
-        peopleApi.getStaffLeaves({ staffId: staff.id }).catch(() => ({ items: [] })),
-        peopleApi.getStaffPerformance({ staffId: staff.id }).catch(() => ({ items: [] })),
-        peopleApi.getStaffPayroll({ staffId: staff.id }).catch(() => ({ items: [] })),
+        peopleApi.getStaffLeaves({ staffId: staff.id }),
+        peopleApi.getStaffPerformance({ staffId: staff.id }),
+        peopleApi.getStaffPayroll({ staffId: staff.id }),
       ]);
+      if (requestId !== detailRequestId.current) return;
       setStaffLeaves(leavesRes.items);
       setStaffPerformance(perfRes.items);
       setStaffPayroll(payrollRes.items);
-    } catch {
-      // Non-blocking
+    } catch (err) {
+      if (requestId === detailRequestId.current) {
+        setSubError(err instanceof Error ? err.message : 'Unable to load this employee’s history.');
+      }
     } finally {
-      setSubLoading(false);
+      if (requestId === detailRequestId.current) setSubLoading(false);
     }
+  };
+
+  // When an employee is selected, fetch their leaves, performance reviews, and payroll history.
+  const openDetail = (staff: StaffProfile) => {
+    setSelectedStaff(staff);
+    setSubTab(SUB_TABS[0]);
+    void loadStaffHistory(staff);
   };
 
   // Add new employee
@@ -258,6 +371,7 @@ export default function EmployeesTab({ departments, addOpen = false, setAddOpen,
   // Edit employee
   const startEdit = () => {
     if (!selectedStaff) return;
+    const emergencyContact = selectedStaff.emergencyContact || '';
     setEditForm({
       fullName: selectedStaff.fullName,
       email: selectedStaff.email || '',
@@ -270,9 +384,20 @@ export default function EmployeesTab({ departments, addOpen = false, setAddOpen,
       hiredOn: selectedStaff.hiredOn || '',
       gender: selectedStaff.gender || 'Female',
       address: selectedStaff.address || '',
-      emergencyContact: selectedStaff.emergencyContact || '',
+      emergencyContact,
+      aadhaarCardUrl: selectedStaff.aadhaarCardUrl || '',
+      panCardUrl: selectedStaff.panCardUrl || '',
+      resumeUrl: selectedStaff.resumeUrl || '',
+      otherDocuments: selectedStaff.otherDocuments ?? [],
     });
+    setEmergencyContactEdited(false);
     setEditError('');
+    setEditUploadingDocuments({
+      aadhaarCardUrl: false,
+      panCardUrl: false,
+      resumeUrl: false,
+      otherDocuments: false,
+    });
     setEditOpen(true);
   };
 
@@ -295,13 +420,19 @@ export default function EmployeesTab({ departments, addOpen = false, setAddOpen,
       setEditError('Salary cannot be negative.');
       return;
     }
+    if (Object.values(editUploadingDocuments).some(Boolean)) {
+      setEditError('Wait for document uploads to finish before saving changes.');
+      return;
+    }
 
     setSaving(true);
     try {
       const updated = await peopleApi.updateEmployee(selectedStaff.id, {
         fullName: editForm.fullName.trim(),
         email: editForm.email.trim() || null,
-        phone: editForm.phone.trim() || null,
+        ...(editForm.phone !== (selectedStaff.phone || '')
+          ? { phone: editForm.phone.trim() || null }
+          : {}),
         jobTitle: editForm.jobTitle.trim(),
         departmentId: editForm.departmentId || null,
         employmentType: editForm.employmentType,
@@ -310,7 +441,11 @@ export default function EmployeesTab({ departments, addOpen = false, setAddOpen,
         hiredOn: editForm.hiredOn || null,
         gender: editForm.gender,
         address: editForm.address,
-        emergencyContact: editForm.emergencyContact,
+        ...(emergencyContactEdited ? { emergencyContact: editForm.emergencyContact } : {}),
+        ...(editForm.aadhaarCardUrl ? { aadhaarCardUrl: editForm.aadhaarCardUrl } : {}),
+        ...(editForm.panCardUrl ? { panCardUrl: editForm.panCardUrl } : {}),
+        ...(editForm.resumeUrl ? { resumeUrl: editForm.resumeUrl } : {}),
+        otherDocuments: editForm.otherDocuments ?? [],
       });
 
       setEmployees(prev => prev.map(e => (e.id === updated.id ? updated : e)));
@@ -588,8 +723,8 @@ export default function EmployeesTab({ departments, addOpen = false, setAddOpen,
           required
           underline
         />
-        <TextField
-          label="Emergency Contact"
+        <PhoneField
+          label="Emergency Contact Number"
           value={form.emergencyContact}
           onChange={v => setForm(f => ({ ...f, emergencyContact: v }))}
           required
@@ -622,7 +757,7 @@ export default function EmployeesTab({ departments, addOpen = false, setAddOpen,
               Other Documents
               <input
                 type="file"
-                accept=".pdf,.jpg,.jpeg,.png,.webp"
+                accept={EMPLOYEE_DOCUMENT_ACCEPT}
                 multiple
                 className="application-underline form-input mt-1 !py-2 text-xs"
                 disabled={uploadingDocuments.otherDocuments}
@@ -663,76 +798,107 @@ export default function EmployeesTab({ departments, addOpen = false, setAddOpen,
       <Modal
         open={editOpen}
         onClose={() => setEditOpen(false)}
-        title="Edit Employee Details"
+        title="Edit Employee Profile"
         submitLabel={saving ? 'Updating...' : 'Save Changes'}
         onSubmit={handleEditSubmit}
+        wide
       >
         {editError && (
-          <div className="p-2.5 rounded bg-rose-50 dark:bg-rose-950/40 border border-rose-200 text-rose-700 text-xs mb-3 flex items-center gap-2">
+          <div className="col-span-full flex items-center gap-2 rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">
             <AlertCircle size={14} />
             <span>{editError}</span>
           </div>
         )}
-        <TextField
-          label="Full Name"
-          value={editForm.fullName || ''}
-          onChange={v => setEditForm((f: any) => ({ ...f, fullName: v }))}
-          required
-          wide
-        />
-        <TextField
-          label="Designation / Role"
-          value={editForm.jobTitle || ''}
-          onChange={v => setEditForm((f: any) => ({ ...f, jobTitle: v }))}
-          required
-        />
-        <SelectField
-          label="Department"
-          value={editForm.departmentId || ''}
-          onChange={v => setEditForm((f: any) => ({ ...f, departmentId: v }))}
-          options={departments.map(d => ({ label: d.name, value: d.id }))}
-        />
-        <TextField
-          label="Email Address"
-          type="email"
-          value={editForm.email || ''}
-          onChange={v => setEditForm((f: any) => ({ ...f, email: v }))}
-        />
-        <PhoneField
-          label="Phone Number"
-          value={editForm.phone || ''}
-          onChange={v => setEditForm((f: any) => ({ ...f, phone: v }))}
-          underline
-        />
-        <SelectField
-          label="Employment Type"
-          value={editForm.employmentType || 'Full-time'}
-          onChange={v => setEditForm((f: any) => ({ ...f, employmentType: v }))}
-          options={['Full-time', 'Part-time', 'Contract', 'Consultant']}
-        />
-        <TextField
-          label="Monthly Salary (₹)"
-          type="number"
-          value={editForm.salary || ''}
-          onChange={v => setEditForm((f: any) => ({ ...f, salary: v }))}
-        />
-        <SelectField
-          label="Status"
-          value={editForm.status || 'Active'}
-          onChange={v => setEditForm((f: any) => ({ ...f, status: v }))}
-          options={['Active', 'On Leave', 'Inactive']}
-        />
-        <TextField
-          label="Address"
-          value={editForm.address || ''}
-          onChange={v => setEditForm((f: any) => ({ ...f, address: v }))}
-          wide
-        />
-        <TextField
-          label="Emergency Contact"
-          value={editForm.emergencyContact || ''}
-          onChange={v => setEditForm((f: any) => ({ ...f, emergencyContact: v }))}
-        />
+        <section className="col-span-full rounded-xl border border-slate-200 bg-slate-50/60 p-4">
+          <div className="mb-3 border-b border-slate-200 pb-2">
+            <h3 className="text-sm font-bold text-slate-800">Personal & contact</h3>
+            <p className="mt-1 text-xs text-slate-500">Update the employee’s identity and contact information.</p>
+          </div>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <TextField label="Full name" value={editForm.fullName || ''} onChange={v => setEditForm((f: any) => ({ ...f, fullName: v }))} required />
+            <TextField label="Email address" type="email" value={editForm.email || ''} onChange={v => setEditForm((f: any) => ({ ...f, email: v }))} />
+            <PhoneField label="Phone number" value={editForm.phone || ''} onChange={v => setEditForm((f: any) => ({ ...f, phone: v }))} underline />
+            <div className="sm:col-span-2">
+              <PhoneField
+                label="Emergency contact number"
+                value={editForm.emergencyContact || ''}
+                onChange={value => {
+                  setEmergencyContactEdited(true);
+                  setEditForm((f: any) => ({ ...f, emergencyContact: value }));
+                }}
+                underline
+              />
+              {selectedStaff && selectedStaff.emergencyContact && !emergencyContactEdited && !/^[+\d\s().-]+$/.test(selectedStaff.emergencyContact) && (
+                <p className="mt-1 text-xs text-slate-500">
+                  Saved contact “{selectedStaff.emergencyContact}” will be kept unless you enter a replacement number.
+                </p>
+              )}
+            </div>
+            <TextField label="Address" value={editForm.address || ''} onChange={v => setEditForm((f: any) => ({ ...f, address: v }))} wide />
+          </div>
+        </section>
+        <section className="col-span-full rounded-xl border border-slate-200 bg-slate-50/60 p-4">
+          <div className="mb-3 border-b border-slate-200 pb-2">
+            <h3 className="text-sm font-bold text-slate-800">Employment</h3>
+            <p className="mt-1 text-xs text-slate-500">Role, department, employment type, status, and salary.</p>
+          </div>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <TextField label="Designation / role" value={editForm.jobTitle || ''} onChange={v => setEditForm((f: any) => ({ ...f, jobTitle: v }))} required />
+            <SelectField label="Department" value={editForm.departmentId || ''} onChange={v => setEditForm((f: any) => ({ ...f, departmentId: v }))} options={departments.map(d => ({ label: d.name, value: d.id }))} />
+            <SelectField label="Employment type" value={editForm.employmentType || 'Full-time'} onChange={v => setEditForm((f: any) => ({ ...f, employmentType: v }))} options={['Full-time', 'Part-time', 'Contract', 'Consultant']} />
+            <SelectField label="Status" value={editForm.status || 'Active'} onChange={v => setEditForm((f: any) => ({ ...f, status: v }))} options={['Active', 'On Leave', 'Inactive']} />
+            <TextField label="Monthly salary (₹)" type="number" value={editForm.salary || ''} onChange={v => setEditForm((f: any) => ({ ...f, salary: v }))} />
+          </div>
+        </section>
+        <section className="col-span-full rounded-xl border border-slate-200 bg-slate-50/60 p-4">
+          <div className="mb-3 border-b border-slate-200 pb-2">
+            <h3 className="text-sm font-bold text-slate-800">Profile documents</h3>
+            <p className="mt-1 text-xs text-slate-500">Upload images or documents (up to 10 MB), then save changes to attach them to this profile.</p>
+          </div>
+          <div className="grid gap-4 sm:grid-cols-2">
+            {editDocumentField('Aadhaar Card', 'aadhaarCardUrl')}
+            {editDocumentField('PAN Card', 'panCardUrl')}
+            {editDocumentField('CV / Resume', 'resumeUrl')}
+            <div>
+              <label className="form-label" htmlFor="edit-employee-other-documents">Add other documents</label>
+              <input
+                id="edit-employee-other-documents"
+                type="file"
+                accept={EMPLOYEE_DOCUMENT_ACCEPT}
+                multiple
+                className="form-input mt-1 !py-2 text-xs"
+                disabled={editUploadingDocuments.otherDocuments}
+                onChange={event => {
+                  const files = Array.from(event.currentTarget.files ?? []);
+                  event.currentTarget.value = '';
+                  uploadEditOtherDocuments(files);
+                }}
+              />
+              {editUploadingDocuments.otherDocuments && <span className="mt-1 block text-xs text-teal-700">Uploading…</span>}
+            </div>
+          </div>
+          {(editForm.otherDocuments ?? []).length > 0 && (
+            <ul className="mt-3 divide-y divide-slate-200 rounded-lg border border-slate-200 bg-white">
+              {(editForm.otherDocuments ?? []).map((document: { name: string; url: string }) => (
+                <li key={document.url} className="flex items-center justify-between gap-3 px-3 py-2 text-xs">
+                  <a href={document.url} target="_blank" rel="noreferrer" className="truncate font-semibold text-blue-700 hover:underline">{document.name}</a>
+                  <button
+                    type="button"
+                    aria-label={`Remove ${document.name}`}
+                    title="Remove document"
+                    className="people-close-button"
+                    onClick={() => setEditForm((current: any) => ({
+                      ...current,
+                      otherDocuments: current.otherDocuments.filter((item: { url: string }) => item.url !== document.url),
+                    }))}
+                  >
+                    <X size={18} />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
       </Modal>
 
       {/* Employee Detail Drawer */}
@@ -764,12 +930,35 @@ export default function EmployeesTab({ departments, addOpen = false, setAddOpen,
                   </button>
                 )}
               </div>
-              <button className="btn-secondary text-xs flex items-center gap-1.5" onClick={startEdit}>
-                <Edit3 size={13} /> Edit Profile
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  className="btn-download text-xs flex items-center gap-1.5"
+                  onClick={async () => {
+                    try {
+                      await printEmployeeReport(selectedStaff, selectedStaff.departmentId ? departmentMap.get(selectedStaff.departmentId) || selectedStaff.departmentId : 'Unassigned');
+                    } catch (err) {
+                      alert(err instanceof Error ? err.message : 'Unable to create the employee report.');
+                    }
+                  }}
+                  title="Print or save as PDF"
+                >
+                  <Download size={13} /> Download PDF
+                </button>
+                <button className="btn-secondary text-xs flex items-center gap-1.5" onClick={startEdit}>
+                  <Edit3 size={13} /> Edit Profile
+                </button>
+              </div>
             </div>
 
             <SubTabs tabs={SUB_TABS} active={subTab} onChange={setSubTab} accent={ACCENT.hr} />
+
+            {subError && (
+              <div role="alert" className="mb-4 flex items-center gap-2 rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">
+                <AlertCircle size={15} />
+                <span>{subError}</span>
+                <button className="ml-auto font-semibold underline" onClick={() => void loadStaffHistory(selectedStaff)}>Retry</button>
+              </div>
+            )}
 
             {subTab === 'Personal Details' && (
               (() => {
@@ -833,6 +1022,46 @@ export default function EmployeesTab({ departments, addOpen = false, setAddOpen,
               <div className="flex flex-col gap-6">
                 <div>
                   <SectionTitle>Personal and KYC Documents</SectionTitle>
+                  <p className="mb-3 text-xs text-slate-500">Upload scanned copies of signed or physical records. PDF and image files up to 10 MB are supported.</p>
+                  <div className="mb-4 grid gap-3 sm:grid-cols-2">
+                    {([
+                      ['Aadhaar Card', 'aadhaarCardUrl'],
+                      ['PAN Card', 'panCardUrl'],
+                      ['CV / Resume', 'resumeUrl'],
+                    ] as const).map(([label, field]) => (
+                      <label key={field} className="text-xs font-semibold text-slate-600">
+                        Add / replace {label}
+                        <input
+                          type="file"
+                          accept={EMPLOYEE_DOCUMENT_ACCEPT}
+                          disabled={profileDocumentUploading}
+                          className="form-input mt-1 !py-2 text-xs"
+                          onChange={event => {
+                            const file = event.currentTarget.files?.[0];
+                            event.currentTarget.value = '';
+                            if (file) void uploadProfileDocument(field, file);
+                          }}
+                        />
+                      </label>
+                    ))}
+                    <label className="text-xs font-semibold text-slate-600">
+                      Add other scanned documents
+                      <input
+                        type="file"
+                        accept={EMPLOYEE_DOCUMENT_ACCEPT}
+                        multiple
+                        disabled={profileDocumentUploading}
+                        className="form-input mt-1 !py-2 text-xs"
+                        onChange={event => {
+                          const files = Array.from(event.currentTarget.files ?? []);
+                          event.currentTarget.value = '';
+                          void uploadOtherProfileDocuments(files);
+                        }}
+                      />
+                    </label>
+                  </div>
+                  {profileDocumentUploading && <p role="status" className="mb-3 text-xs text-teal-700">Uploading scanned document…</p>}
+                  {profileDocumentError && <p role="alert" className="mb-3 text-xs text-rose-600">{profileDocumentError}</p>}
                   <InfoGrid
                     items={[
                       ['Aadhaar Card', selectedStaff.aadhaarCardUrl ? <a href={selectedStaff.aadhaarCardUrl} target="_blank" rel="noreferrer" className="font-semibold text-blue-700 hover:underline">View document</a> : 'Not uploaded'],

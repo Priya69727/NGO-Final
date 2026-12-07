@@ -88,17 +88,56 @@ router = build_resource_router(
 
 UPLOAD_DIR = Path(__file__).resolve().parent.parent.parent / "uploads"
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-ALLOWED_EXTENSIONS = {".pdf", ".png", ".jpg", ".jpeg", ".docx", ".doc", ".webp"}
 MAX_FILE_SIZE = 10 * 1024 * 1024  # 10 MB
+
+
+def _is_iso_bmff(content: bytes, brands: set[bytes]) -> bool:
+    if len(content) < 12 or content[4:8] != b"ftyp":
+        return False
+    return any(content[index:index + 4] in brands for index in range(8, min(len(content), 64), 4))
+
+
+def _is_text_file(content: bytes) -> bool:
+    if not content:
+        return False
+    encoding = "utf-16" if content.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"
+    try:
+        content.decode(encoding)
+        return True
+    except UnicodeDecodeError:
+        return False
+
+
 FILE_SIGNATURES = {
     ".pdf": lambda content: content.startswith(b"%PDF-"),
     ".png": lambda content: content.startswith(b"\x89PNG\r\n\x1a\n"),
     ".jpg": lambda content: content.startswith(b"\xff\xd8\xff"),
     ".jpeg": lambda content: content.startswith(b"\xff\xd8\xff"),
+    ".jpe": lambda content: content.startswith(b"\xff\xd8\xff"),
+    ".jfif": lambda content: content.startswith(b"\xff\xd8\xff"),
     ".webp": lambda content: len(content) >= 12 and content[:4] == b"RIFF" and content[8:12] == b"WEBP",
-    ".docx": lambda content: content.startswith(b"PK\x03\x04"),
+    ".gif": lambda content: content.startswith((b"GIF87a", b"GIF89a")),
+    ".bmp": lambda content: content.startswith(b"BM"),
+    ".dib": lambda content: content.startswith(b"BM"),
+    ".tif": lambda content: content.startswith((b"II*\x00", b"MM\x00*")),
+    ".tiff": lambda content: content.startswith((b"II*\x00", b"MM\x00*")),
+    ".avif": lambda content: _is_iso_bmff(content, {b"avif", b"avis"}),
+    ".heic": lambda content: _is_iso_bmff(content, {b"heic", b"heix", b"hevc", b"hevx", b"mif1", b"msf1"}),
+    ".heif": lambda content: _is_iso_bmff(content, {b"heic", b"heix", b"hevc", b"hevx", b"mif1", b"msf1"}),
     ".doc": lambda content: content.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"),
+    ".xls": lambda content: content.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"),
+    ".ppt": lambda content: content.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"),
+    ".docx": lambda content: content.startswith(b"PK\x03\x04"),
+    ".xlsx": lambda content: content.startswith(b"PK\x03\x04"),
+    ".pptx": lambda content: content.startswith(b"PK\x03\x04"),
+    ".odt": lambda content: content.startswith(b"PK\x03\x04"),
+    ".ods": lambda content: content.startswith(b"PK\x03\x04"),
+    ".odp": lambda content: content.startswith(b"PK\x03\x04"),
+    ".rtf": lambda content: content.lstrip().startswith(b"{\\rtf"),
+    ".txt": _is_text_file,
+    ".csv": _is_text_file,
 }
+ALLOWED_EXTENSIONS = set(FILE_SIGNATURES)
 
 
 # -------------------------------------------------------------------------

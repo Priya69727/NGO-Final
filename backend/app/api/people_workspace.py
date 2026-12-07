@@ -1,6 +1,7 @@
 import re
 import uuid
 from datetime import date, datetime, timezone
+from math import isfinite
 from typing import Any
 
 import phonenumbers
@@ -28,6 +29,8 @@ TASK_STATUSES = {"Not Started", "In Progress", "On Hold", "Completed"}
 TASK_PRIORITIES = {"Low", "Medium", "High", "Critical"}
 OPPORTUNITY_TYPES = {"Job", "Internship", "Volunteer"}
 OPPORTUNITY_STATUSES = {"Draft", "Published", "Closed"}
+APPLICATION_FIELD_TYPES = {"text", "textarea", "number", "date", "select"}
+APPLICATION_FIELD_KEYS = {"college", "degree", "skills", "experienceYears", "message"}
 
 
 def _named_table(db, name: str) -> Table:
@@ -60,6 +63,69 @@ def _required_text(value: Any, label: str, max_length: int = 5000) -> str:
     normalized = value.strip()
     if len(normalized) > max_length:
         raise HTTPException(status_code=422, detail=f"{label} must be {max_length} characters or fewer.")
+    return normalized
+
+
+def _default_application_fields(opportunity_type: str) -> list[dict[str, Any]]:
+    fields: list[dict[str, Any]] = []
+    if opportunity_type == "Internship":
+        fields.extend([
+            {"key": "college", "label": "College / university", "type": "text", "required": True},
+            {"key": "degree", "label": "Degree / course", "type": "text", "required": True},
+        ])
+    elif opportunity_type == "Job":
+        fields.extend([
+            {"key": "degree", "label": "Qualification", "type": "text", "required": True},
+            {"key": "experienceYears", "label": "Years of experience", "type": "number", "required": True},
+        ])
+    fields.extend([
+        {"key": "skills", "label": "Skills, comma separated", "type": "text", "required": True},
+        {
+            "key": "message",
+            "label": "Why would you like to volunteer?" if opportunity_type == "Volunteer" else "Message",
+            "type": "textarea",
+            "required": True,
+        },
+    ])
+    return fields
+
+
+def _normalize_application_fields(value: Any) -> list[dict[str, Any]]:
+    if not isinstance(value, list) or len(value) > 20:
+        raise HTTPException(status_code=422, detail="Add no more than 20 application questions.")
+    normalized = []
+    keys = set()
+    for field in value:
+        if not isinstance(field, dict) or set(field) - {"key", "label", "type", "required", "options"}:
+            raise HTTPException(status_code=422, detail="Each application question must have a valid shape.")
+        key = field.get("key")
+        if not isinstance(key, str) or not re.fullmatch(r"[a-z][A-Za-z0-9_]{0,39}", key):
+            raise HTTPException(status_code=422, detail="Application question keys must be valid identifiers.")
+        if key in keys:
+            raise HTTPException(status_code=422, detail="Application question keys must be unique.")
+        keys.add(key)
+        field_type = field.get("type")
+        if field_type not in APPLICATION_FIELD_TYPES:
+            raise HTTPException(status_code=422, detail="Select a valid application question type.")
+        if not isinstance(field.get("required"), bool):
+            raise HTTPException(status_code=422, detail="Set whether each application question is required.")
+        normalized_field = {
+            "key": key,
+            "label": _required_text(field.get("label"), "Question label", 80),
+            "type": field_type,
+            "required": field["required"],
+        }
+        if field_type == "select":
+            options = field.get("options")
+            if not isinstance(options, list) or not 2 <= len(options) <= 20:
+                raise HTTPException(status_code=422, detail="Dropdown questions need between 2 and 20 choices.")
+            cleaned_options = [_required_text(option, "Dropdown choice", 80) for option in options]
+            if len(set(cleaned_options)) != len(cleaned_options):
+                raise HTTPException(status_code=422, detail="Dropdown choices must be unique.")
+            normalized_field["options"] = cleaned_options
+        elif "options" in field:
+            raise HTTPException(status_code=422, detail="Only dropdown questions can have choices.")
+        normalized.append(normalized_field)
     return normalized
 
 
@@ -423,7 +489,7 @@ def get_people_task_history(task_id: str, user: CurrentUser, db: DbSession):
 
 
 def _opportunity_values(payload: dict[str, Any], *, existing=None) -> dict[str, Any]:
-    allowed = {"opportunityType", "title", "description", "requirements", "departmentId", "location", "employmentType", "closesOn", "status"}
+    allowed = {"opportunityType", "title", "description", "requirements", "departmentId", "location", "employmentType", "closesOn", "applicationFields", "status"}
     unknown = set(payload) - allowed
     if unknown:
         raise HTTPException(status_code=422, detail=f"Unknown field(s): {', '.join(sorted(unknown))}.")
@@ -433,7 +499,8 @@ def _opportunity_values(payload: dict[str, Any], *, existing=None) -> dict[str, 
         current = {
             "opportunityType": row["opportunity_type"], "title": row["title"], "description": row["description"],
             "requirements": row["requirements"], "departmentId": row.get("department_id"), "location": row["location"],
-            "employmentType": row["employment_type"], "closesOn": row.get("closes_on"), "status": row["status"],
+            "employmentType": row["employment_type"], "closesOn": row.get("closes_on"),
+            "applicationFields": row.get("application_fields"), "status": row["status"],
         }
     merged = {**current, **payload}
     for field in ("opportunityType", "title", "description", "status"):
@@ -451,6 +518,11 @@ def _opportunity_values(payload: dict[str, Any], *, existing=None) -> dict[str, 
         if closes_on is not None and closes_on < date.today():
             raise HTTPException(status_code=422, detail="A published opportunity must have a future application deadline.")
     department_id = _required_text(merged["departmentId"], "Department", 80) if merged.get("departmentId") else None
+    application_fields = (
+        _normalize_application_fields(payload["applicationFields"])
+        if "applicationFields" in payload
+        else _normalize_application_fields(current.get("applicationFields") or _default_application_fields(merged["opportunityType"]))
+    )
     return {
         "opportunity_type": merged["opportunityType"],
         "title": title,
@@ -460,6 +532,7 @@ def _opportunity_values(payload: dict[str, Any], *, existing=None) -> dict[str, 
         "location": str(merged.get("location") or "").strip(),
         "employment_type": str(merged.get("employmentType") or "").strip(),
         "closes_on": closes_on,
+        "application_fields": application_fields,
         "status": merged["status"],
     }
 
@@ -535,6 +608,7 @@ class PublicApplication(BaseModel):
     degree: str = Field(default="", max_length=200)
     skills: list[str] = Field(default_factory=list, max_length=30)
     experience_years: float = Field(default=0, ge=0, le=80)
+    field_answers: dict[str, str] = Field(default_factory=dict, max_length=20)
 
     model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True, extra="forbid")
 
@@ -555,6 +629,68 @@ class PublicApplication(BaseModel):
     @classmethod
     def trim_text(cls, value: str) -> str:
         return value.strip()
+
+    @field_validator("field_answers")
+    @classmethod
+    def clean_field_answers(cls, value: dict[str, str]) -> dict[str, str]:
+        if any(len(key) > 40 or len(answer) > 5000 for key, answer in value.items()):
+            raise ValueError("Application answers exceed the allowed length.")
+        return {key: answer.strip() for key, answer in value.items()}
+
+
+def _public_application_answers(opportunity, payload: PublicApplication) -> dict[str, Any]:
+    fields = opportunity.get("application_fields") or _default_application_fields(opportunity["opportunity_type"])
+    legacy_answers = {
+        "college": payload.college,
+        "degree": payload.degree,
+        "skills": ", ".join(payload.skills),
+        "experienceYears": str(payload.experience_years) if payload.experience_years else "",
+        "message": payload.message,
+    }
+    answers: dict[str, str] = {}
+    custom_answers = []
+    for field in fields:
+        key = field["key"]
+        value = payload.field_answers.get(key, legacy_answers.get(key, "")).strip()
+        if field["required"] and not value:
+            raise HTTPException(status_code=422, detail=f"{field['label']} is required.")
+        if field["type"] == "select" and value and value not in field["options"]:
+            raise HTTPException(status_code=422, detail=f"Choose a valid option for {field['label']}.")
+        if field["type"] == "number" and value:
+            try:
+                numeric_value = float(value)
+            except ValueError as error:
+                raise HTTPException(status_code=422, detail=f"{field['label']} must be a valid number.") from error
+            if not isfinite(numeric_value) or numeric_value < 0:
+                raise HTTPException(status_code=422, detail=f"{field['label']} must be a non-negative number.")
+            if key == "experienceYears" and numeric_value > 80:
+                raise HTTPException(status_code=422, detail="Years of experience cannot exceed 80.")
+        if field["type"] == "date" and value:
+            try:
+                date.fromisoformat(value)
+            except ValueError as error:
+                raise HTTPException(status_code=422, detail=f"{field['label']} must be a valid date.") from error
+        answers[key] = value
+        if key not in APPLICATION_FIELD_KEYS and value:
+            custom_answers.append({
+                "key": key,
+                "label": field["label"],
+                "type": field["type"],
+                "value": value,
+            })
+
+    skills = [skill.strip() for skill in answers.get("skills", "").split(",") if skill.strip()]
+    if len(skills) > 30:
+        raise HTTPException(status_code=422, detail="Enter no more than 30 skills.")
+    experience_value = answers.get("experienceYears", "")
+    return {
+        "college": answers.get("college", ""),
+        "degree": answers.get("degree", ""),
+        "skills": skills,
+        "message": answers.get("message", ""),
+        "experience_years": float(experience_value) if experience_value else 0,
+        "custom_answers": custom_answers,
+    }
 
 
 def _public_opportunity(db, slug: str):
@@ -579,6 +715,7 @@ def get_public_opportunity(slug: str, db: DbSession):
         "location": row["location"],
         "employmentType": row["employment_type"],
         "closesOn": row["closes_on"],
+        "applicationFields": row.get("application_fields") or _default_application_fields(row["opportunity_type"]),
     }
 
 
@@ -586,6 +723,7 @@ def get_public_opportunity(slug: str, db: DbSession):
 def apply_to_public_opportunity(slug: str, payload: PublicApplication, db: DbSession):
     opportunity_table, opportunity = _public_opportunity(db, slug)
     app_values = payload.model_dump(by_alias=False)
+    resolved_answers = _public_application_answers(opportunity, payload)
     common = {
         "full_name": app_values["full_name"],
         "email": str(app_values["email"]).lower(),
@@ -598,29 +736,32 @@ def apply_to_public_opportunity(slug: str, payload: PublicApplication, db: DbSes
             values = {
                 **common,
                 "requirement_id": None,
-                "qualification": app_values["degree"],
-                "experience_years": app_values["experience_years"],
-                "skills": app_values["skills"],
+                "qualification": resolved_answers["degree"],
+                "experience_years": resolved_answers["experience_years"],
+                "skills": resolved_answers["skills"],
                 "status": "Applied",
-                "notes": app_values["message"],
+                "notes": resolved_answers["message"],
+                "custom_answers": resolved_answers["custom_answers"],
             }
         elif opportunity["opportunity_type"] == "Internship":
             table = _table(db, "intern-applications")
             values = {
                 **common,
                 "area_of_interest": opportunity["title"],
-                "college": app_values["college"],
-                "degree": app_values["degree"],
-                "skills": app_values["skills"],
-                "notes": app_values["message"],
+                "college": resolved_answers["college"],
+                "degree": resolved_answers["degree"],
+                "skills": resolved_answers["skills"],
+                "notes": resolved_answers["message"],
+                "custom_answers": resolved_answers["custom_answers"],
                 "status": "Applied",
             }
         else:
             table = _table(db, "volunteer-applications")
             values = {
                 **common,
-                "skills": app_values["skills"],
-                "motivation": app_values["message"],
+                "skills": resolved_answers["skills"],
+                "motivation": resolved_answers["message"],
+                "custom_answers": resolved_answers["custom_answers"],
                 "status": "Applied",
             }
         values["opportunity_id"] = _convert_value(table.c.opportunity_id, opportunity["id"])

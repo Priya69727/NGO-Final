@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Plus, Eye, UserCheck, CheckCircle2, AlertCircle, RefreshCw, FileText, Calendar, Star, Download, Upload } from 'lucide-react';
-import { Avatar, DataTable, DetailDrawer, FilterBar, InfoGrid, Modal, PhoneField, SelectField, StatusBadge, TextAreaField, TextField, ACCENT, type Column } from '../../../components/people';
+import { Avatar, ApplicationAnswers, DataTable, DetailDrawer, FilterBar, InfoGrid, Modal, PhoneField, SelectField, StatusBadge, TextAreaField, TextField, ACCENT, type Column } from '../../../components/people';
 import { peopleApi, type HrApplicant, type HrRequirement, type Department } from '../../../services/peopleApi';
 import HrProjectNotifications from '../../../components/resources/HrProjectNotifications';
 interface Props {
@@ -569,6 +569,8 @@ export default function RecruitmentTab({ departments, requirements, activeRequir
                 </div>
               </div>
             )}
+
+            <ApplicationAnswers answers={selectedApplicant.customAnswers} />
 
             {selectedApplicant.interviewNotes && (
               <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">

@@ -1,5 +1,7 @@
 import io
+import json
 from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -84,6 +86,7 @@ def _install_people_test_tables(db_session_factory):
             rating NUMERIC,
             notes TEXT NOT NULL DEFAULT '',
             opportunity_id TEXT,
+            custom_answers JSON NOT NULL DEFAULT '[]',
             created_at TEXT DEFAULT CURRENT_TIMESTAMP,
             updated_at TEXT DEFAULT CURRENT_TIMESTAMP
         )""",
@@ -191,6 +194,7 @@ def _install_people_test_tables(db_session_factory):
             duration_weeks INTEGER DEFAULT 8,
             reviewer_remarks TEXT DEFAULT '',
             opportunity_id TEXT,
+            custom_answers JSON NOT NULL DEFAULT '[]',
             created_at TEXT DEFAULT CURRENT_TIMESTAMP,
             updated_at TEXT DEFAULT CURRENT_TIMESTAMP
         )""",
@@ -268,6 +272,7 @@ def _install_people_test_tables(db_session_factory):
             status TEXT NOT NULL DEFAULT 'New',
             applied_on TEXT DEFAULT CURRENT_TIMESTAMP,
             opportunity_id TEXT,
+            custom_answers JSON NOT NULL DEFAULT '[]',
             created_at TEXT DEFAULT CURRENT_TIMESTAMP,
             updated_at TEXT DEFAULT CURRENT_TIMESTAMP
         )""",
@@ -346,6 +351,7 @@ def _install_people_test_tables(db_session_factory):
             location TEXT NOT NULL DEFAULT '',
             employment_type TEXT NOT NULL DEFAULT '',
             closes_on TEXT,
+            application_fields JSON NOT NULL DEFAULT '[]',
             status TEXT NOT NULL DEFAULT 'Draft',
             created_by TEXT,
             created_at TEXT DEFAULT CURRENT_TIMESTAMP,
@@ -417,6 +423,27 @@ def test_file_upload_and_download(client, db_session_factory):
     dl_response = client.get(data["url"])
     assert dl_response.status_code == 200
     assert dl_response.content == file_content
+
+    supported_documents = [
+        ("scan.gif", b"GIF89a-image", "image/gif"),
+        ("scan.tiff", b"II*\x00-image", "image/tiff"),
+        ("notes.rtf", b"{\\rtf1 sample}", "application/rtf"),
+        ("records.xlsx", b"PK\x03\x04-office file", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+        ("records.csv", b"name,role\nAsha,Coordinator\n", "text/csv"),
+    ]
+    for filename, content, media_type in supported_documents:
+        uploaded = client.post(
+            "/api/uploads",
+            files={"file": (filename, io.BytesIO(content), media_type)},
+        )
+        assert uploaded.status_code == 200, uploaded.text
+        assert uploaded.json()["filename"].endswith(Path(filename).suffix)
+
+    unsupported = client.post(
+        "/api/uploads",
+        files={"file": ("program.exe", io.BytesIO(b"MZ executable"), "application/octet-stream")},
+    )
+    assert unsupported.status_code == 400
 
 
 def test_hr_recruitment_and_employee_conversion(client, db_session_factory):
@@ -639,6 +666,13 @@ def test_shared_people_tasks_calendar_and_public_opportunities(client, db_sessio
             {"id": other_staff_id},
         )
         db.commit()
+    add_single_document = client.patch(
+        f"/api/staff/{other_staff_id}",
+        json={"panCardUrl": "/api/uploads/pan-card.pdf"},
+    )
+    assert add_single_document.status_code == 200, add_single_document.text
+    assert add_single_document.json()["panCardUrl"] == "/api/uploads/pan-card.pdf"
+
     other_task_response = client.post(
         "/api/people/tasks",
         json={
@@ -706,6 +740,15 @@ def test_shared_people_tasks_calendar_and_public_opportunities(client, db_sessio
             "requirements": "Available on weekends.",
             "location": "Pune",
             "closesOn": due,
+            "applicationFields": [
+                {
+                    "key": "custom_availability",
+                    "label": "Availability",
+                    "type": "select",
+                    "required": True,
+                    "options": ["Weekdays", "Weekends"],
+                }
+            ],
             "status": "Published",
         },
     )
@@ -714,6 +757,7 @@ def test_shared_people_tasks_calendar_and_public_opportunities(client, db_sessio
     public = client.get(f"/api/public/opportunities/{opportunity['slug']}")
     assert public.status_code == 200
     assert public.json()["title"] == "Weekend Reading Volunteer"
+    assert public.json()["applicationFields"][0]["label"] == "Availability"
     assert "createdBy" not in public.json()
 
     invalid_phone = client.post(
@@ -722,6 +766,18 @@ def test_shared_people_tasks_calendar_and_public_opportunities(client, db_sessio
     )
     assert invalid_phone.status_code == 422
 
+    missing_custom_answer = client.post(
+        f"/api/public/opportunities/{opportunity['slug']}/applications",
+        json={
+            "fullName": "Ravi Test",
+            "email": "ravi@example.org",
+            "phone": "+919876543210",
+            "message": "I can help on weekends.",
+            "skills": ["Teaching"],
+        },
+    )
+    assert missing_custom_answer.status_code == 422
+
     application = client.post(
         f"/api/public/opportunities/{opportunity['slug']}/applications",
         json={
@@ -729,16 +785,23 @@ def test_shared_people_tasks_calendar_and_public_opportunities(client, db_sessio
             "email": "ravi@example.org",
             "phone": "+919876543210",
             "message": "I can help on weekends.",
+            "skills": ["Teaching"],
+            "fieldAnswers": {
+                "custom_availability": "Weekends",
+                "skills": "Teaching",
+                "message": "I can help on weekends.",
+            },
         },
     )
     assert application.status_code == 201, application.text
     assert application.json()["applicationId"]
     with db_session_factory() as db:
         saved = db.execute(
-            text("SELECT opportunity_id, phone FROM volunteer_applications WHERE email = 'ravi@example.org'")
+            text("SELECT opportunity_id, phone, custom_answers FROM volunteer_applications WHERE email = 'ravi@example.org'")
         ).one()
         assert saved.phone == "+919876543210"
         assert saved.opportunity_id == opportunity["id"]
+        assert json.loads(saved.custom_answers) == [{"key": "custom_availability", "label": "Availability", "type": "select", "value": "Weekends"}]
 
     closed = client.patch(f"/api/people/opportunities/{opportunity['id']}", json={"status": "Closed"})
     assert closed.status_code == 200

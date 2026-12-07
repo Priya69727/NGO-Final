@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Check, X } from 'lucide-react';
-import { DataTable, DetailDrawer, InfoGrid, StatusBadge, type Column } from '../../../components/people';
+import { ApplicationAnswers, DataTable, DetailDrawer, InfoGrid, StatusBadge, type Column } from '../../../components/people';
 import { APP_STATUSES, type AppStatus, type VApplication, type Volunteer } from './data';
 
 export default function ApplicationsTab({ applications, volunteers, onSet }: { applications: VApplication[]; volunteers: Volunteer[]; onSet: (id: string, s: AppStatus) => void }) {
@@ -41,6 +41,7 @@ export default function ApplicationsTab({ applications, volunteers, onSet }: { a
             ['Rating', profile.rating.toFixed(1)], ['Application status', <StatusBadge key="application" status={selected.status} />],
           ]} />
           <div><div className="form-label">Skills</div><div className="flex flex-wrap gap-2">{profile.skills.map(skill => <span key={skill} className="badge badge-teal">{skill}</span>)}</div></div>
+          <ApplicationAnswers answers={selected.customAnswers} />
         </div> : selected && <div className="flex flex-col gap-5">
           <InfoGrid items={[
             ['Name', selected.name], ['Application ID', selected.id],
@@ -49,6 +50,7 @@ export default function ApplicationsTab({ applications, volunteers, onSet }: { a
           ]} />
           <div><div className="form-label">Skills</div><div className="flex flex-wrap gap-2">{selected.skills.map(skill => <span key={skill} className="badge badge-teal">{skill}</span>)}</div></div>
           <div><div className="form-label">Motivation</div><p className="text-sm text-slate-600">{selected.motivation}</p></div>
+          <ApplicationAnswers answers={selected.customAnswers} />
         </div>}
       </DetailDrawer>
     </div>

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Plus, Eye, CheckCircle2, AlertCircle, RefreshCw, Download, Upload, UserCheck, XCircle, ArrowRight } from 'lucide-react';
-import { Avatar, DataTable, DetailDrawer, FilterBar, InfoGrid, Modal, PhoneField, SelectField, StatusBadge, TextAreaField, TextField, ACCENT, type Column } from '../../../components/people';
+import { ApplicationAnswers, Avatar, DataTable, DetailDrawer, FilterBar, InfoGrid, Modal, PhoneField, SelectField, StatusBadge, TextAreaField, TextField, ACCENT, type Column } from '../../../components/people';
 import { useToast } from '../../../components/projects/Toast';
 import { peopleApi, type InternApplication, type Department, type StaffProfile } from '../../../services/peopleApi';
 
@@ -596,6 +596,8 @@ export default function ApplicationsTab({ departments, mentors, onRefreshStats, 
                 </div>
               </div>
             )}
+
+            <ApplicationAnswers answers={selectedApp.customAnswers} />
 
             {selectedApp.resumeUrl && (
               <div className="p-3 bg-slate-50 dark:bg-slate-800/50 rounded-lg border border-slate-200 dark:border-slate-700 flex items-center justify-between">
