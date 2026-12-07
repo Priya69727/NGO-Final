@@ -428,6 +428,21 @@ def test_file_upload_and_download(client, db_session_factory):
     dl_response = client.get(data["url"])
     assert dl_response.status_code == 200
     assert dl_response.content == file_content
+    assert dl_response.headers["content-disposition"].startswith("inline;")
+
+    for role in ("HR", "Employee", "Intern", "Volunteer"):
+        email = f"{role.lower()}-download@ngo.org"
+        registered = client.post(
+            "/api/auth/register",
+            json={"fullName": f"{role} Download", "email": email, "password": "secure-download-password"},
+        )
+        assert registered.status_code == 201
+        with db_session_factory() as db:
+            user = db.query(User).filter_by(email=email).one()
+            user.role = role
+            db.commit()
+
+        assert client.get(data["url"]).status_code == 200
 
     supported_documents = [
         ("scan.gif", b"GIF89a-image", "image/gif"),

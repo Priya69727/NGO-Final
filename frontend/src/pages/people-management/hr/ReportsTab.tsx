@@ -103,9 +103,9 @@ export default function ReportsTab({ departments, employees, requirements }: Pro
                   </div>
                   <button
                     className="btn-download shrink-0 text-xs"
-                    onClick={() => {
+                    onClick={async () => {
                       try {
-                        printEmployeeReport(employee, departmentName);
+                        await printEmployeeReport(employee, departmentName);
                       } catch (error) {
                         alert(error instanceof Error ? error.message : 'Unable to create the employee report.');
                       }

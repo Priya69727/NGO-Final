@@ -4,7 +4,7 @@ import { Avatar, DataTable, DetailDrawer, FilterBar, InfoGrid, Modal, PhoneField
 import { peopleApi, type StaffProfile, type Department, type StaffLeaveApplication, type StaffPerformanceReview, type StaffPayrollRecord } from '../../../services/peopleApi';
 import { getIndianNationalHolidays } from '../../../data/nationalHolidays';
 import { isValidEmail } from '../../../lib/validation';
-import { printEmployeeReport } from '../../../lib/employeeReport';
+import { openEmployeeDocumentInNewTab, printEmployeeReport } from '../../../lib/employeeReport';
 
 interface Props {
   departments: Department[];
@@ -136,6 +136,13 @@ export default function EmployeesTab({ departments, addOpen = false, setAddOpen,
   const showNotification = (msg: string) => {
     setActionSuccess(msg);
     setTimeout(() => setActionSuccess(null), 3500);
+  };
+
+  const openDocumentPreview = (event: React.MouseEvent<HTMLAnchorElement>, name: string, url: string) => {
+    event.preventDefault();
+    void openEmployeeDocumentInNewTab({ name, url }).catch(error => {
+      alert(error instanceof Error ? error.message : 'Unable to preview this document.');
+    });
   };
 
   const uploadDocument = async (field: EmployeeDocumentField, file: File): Promise<boolean> => {
@@ -1099,10 +1106,10 @@ export default function EmployeesTab({ departments, addOpen = false, setAddOpen,
                   {profileDocumentError && <p role="alert" className="mb-3 text-xs text-rose-600">{profileDocumentError}</p>}
                   <InfoGrid
                     items={[
-                      ['Aadhaar Card', selectedStaff.aadhaarCardUrl ? <a href={selectedStaff.aadhaarCardUrl} target="_blank" rel="noreferrer" className="font-semibold text-blue-700 hover:underline">View document</a> : 'Not uploaded'],
-                      ['PAN Card', selectedStaff.panCardUrl ? <a href={selectedStaff.panCardUrl} target="_blank" rel="noreferrer" className="font-semibold text-blue-700 hover:underline">View document</a> : 'Not uploaded'],
-                      ['CV / Resume', selectedStaff.resumeUrl ? <a href={selectedStaff.resumeUrl} target="_blank" rel="noreferrer" className="font-semibold text-blue-700 hover:underline">View document</a> : 'Not uploaded'],
-                      ['Other Documents', selectedStaff.otherDocuments?.length ? <div className="flex flex-col gap-1">{selectedStaff.otherDocuments.map(document => <a key={document.url} href={document.url} target="_blank" rel="noreferrer" className="font-semibold text-blue-700 hover:underline">{document.name}</a>)}</div> : 'Not uploaded'],
+                      ['Aadhaar Card', selectedStaff.aadhaarCardUrl ? <a href={selectedStaff.aadhaarCardUrl} target="_blank" rel="noreferrer" onClick={event => openDocumentPreview(event, 'Aadhaar Card', selectedStaff.aadhaarCardUrl!)} className="font-semibold text-blue-700 hover:underline">View document</a> : 'Not uploaded'],
+                      ['PAN Card', selectedStaff.panCardUrl ? <a href={selectedStaff.panCardUrl} target="_blank" rel="noreferrer" onClick={event => openDocumentPreview(event, 'PAN Card', selectedStaff.panCardUrl!)} className="font-semibold text-blue-700 hover:underline">View document</a> : 'Not uploaded'],
+                      ['CV / Resume', selectedStaff.resumeUrl ? <a href={selectedStaff.resumeUrl} target="_blank" rel="noreferrer" onClick={event => openDocumentPreview(event, 'CV / Resume', selectedStaff.resumeUrl!)} className="font-semibold text-blue-700 hover:underline">View document</a> : 'Not uploaded'],
+                      ['Other Documents', selectedStaff.otherDocuments?.length ? <div className="flex flex-col gap-1">{selectedStaff.otherDocuments.map(document => <a key={document.url} href={document.url} target="_blank" rel="noreferrer" onClick={event => openDocumentPreview(event, document.name, document.url)} className="font-semibold text-blue-700 hover:underline">{document.name}</a>)}</div> : 'Not uploaded'],
                     ]}
                   />
                 </div>

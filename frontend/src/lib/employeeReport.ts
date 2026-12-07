@@ -28,8 +28,10 @@ function documentHref(url: string) {
 }
 
 function fileExtension(name: string, url: string) {
-  const value = name || new URL(url, window.location.origin).pathname;
-  return value.split('.').pop()?.toLowerCase() ?? '';
+  const namedExtension = name.match(/\.([^.]+)$/)?.[1];
+  const path = new URL(url, window.location.origin).pathname;
+  const storedExtension = path.split('.').pop();
+  return (namedExtension || storedExtension || '').toLowerCase();
 }
 
 function blobDataUrl(blob: Blob) {
@@ -97,6 +99,74 @@ async function renderPdfPages(blob: Blob) {
     await loadingTask.destroy();
   }
   return pages;
+}
+
+function writeDocumentPreview(previewWindow: Window, name: string, content: string) {
+  previewWindow.document.open();
+  previewWindow.document.write(`<!doctype html>
+    <html lang="en">
+      <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <title>${escapeHtml(name)}</title>
+        <style>
+          * { box-sizing: border-box; }
+          body { margin: 0; padding: 32px 16px; color: #233044; background: #edf2f4; font: 15px/1.6 "Segoe UI", sans-serif; }
+          main { max-width: 900px; min-height: 80vh; margin: 0 auto; padding: 32px; border: 1px solid #dfe6e9; border-radius: 12px; background: white; box-shadow: 0 12px 36px #10203318; }
+          header { margin: -32px -32px 24px; padding: 18px 32px; border-bottom: 1px solid #dfe6e9; color: #1c3348; font-size: 13px; font-weight: 700; }
+          img { display: block; max-width: 100%; max-height: 90vh; margin: 0 auto 20px; object-fit: contain; }
+          pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+          table { width: 100%; border-collapse: collapse; }
+          th, td { padding: 8px; border: 1px solid #dfe6e9; text-align: left; }
+          @media (max-width: 600px) { body { padding: 0; } main { min-height: 100vh; padding: 20px; border: 0; border-radius: 0; } header { margin: -20px -20px 20px; padding: 16px 20px; } }
+        </style>
+      </head>
+      <body><main><header>${escapeHtml(name)}</header>${content}</main></body>
+    </html>`);
+  previewWindow.document.close();
+  previewWindow.focus();
+}
+
+export async function openEmployeeDocumentInNewTab(document: { name: string; url: string }) {
+  const href = documentHref(document.url);
+  if (!href) throw new Error('The saved file link is unavailable.');
+
+  const previewWindow = window.open('', '_blank');
+  if (!previewWindow) throw new Error('Allow pop-ups for this site to view the employee document.');
+  previewWindow.opener = null;
+  writeDocumentPreview(previewWindow, document.name, '<p>Loading document preview…</p>');
+
+  try {
+    const response = await fetch(href, { credentials: 'include' });
+    if (!response.ok) throw new Error(`The file could not be loaded (HTTP ${response.status}).`);
+    const blob = await response.blob();
+    const extension = fileExtension(document.name, document.url);
+    let content: string;
+
+    if (extension === 'pdf' || blob.type === 'application/pdf') {
+      const pages = await renderPdfPages(blob);
+      content = pages.map((src, index) => `<img src="${src}" alt="${escapeHtml(document.name)} page ${index + 1}">`).join('');
+    } else if (blob.type.startsWith('image/') || /^(png|jpe?g|gif|webp|bmp|tiff?)$/.test(extension)) {
+      content = `<img src="${await imageDataUrl(blob)}" alt="${escapeHtml(document.name)}">`;
+    } else if (extension === 'docx') {
+      const mammoth = (await import('mammoth')).default;
+      const converted = await mammoth.convertToHtml(
+        { arrayBuffer: await blob.arrayBuffer() },
+        { convertImage: mammoth.images.dataUri },
+      );
+      content = sanitizeDocumentHtml(converted.value) || '<p>No readable content was found in this document.</p>';
+    } else if (extension === 'txt' || extension === 'csv') {
+      content = `<pre>${escapeHtml(await blob.text())}</pre>`;
+    } else {
+      content = '<p>This file type cannot be previewed in a browser.</p>';
+    }
+
+    writeDocumentPreview(previewWindow, document.name, content);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Unable to preview this document.';
+    writeDocumentPreview(previewWindow, document.name, `<p role="alert">${escapeHtml(message)}</p>`);
+    throw error;
+  }
 }
 
 async function documentAppendix(documents: { name: string; url: string }[]) {

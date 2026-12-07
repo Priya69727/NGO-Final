@@ -185,11 +185,11 @@ async def upload_file(
 @router.get("/uploads/{filename}", tags=["uploads"])
 async def get_uploaded_file(filename: str, user: CurrentUser):
     clean_name = Path(filename).name
-    _require_role(user, READ_ROLES)
+    _require_role(user, PEOPLE_READ_ROLES | {"Employee", "Intern", "Volunteer"})
     file_path = UPLOAD_DIR / clean_name
     if not file_path.exists() or not file_path.is_file():
         raise HTTPException(status_code=404, detail="Uploaded file not found.")
-    return FileResponse(file_path)
+    return FileResponse(file_path, content_disposition_type="inline")
 
 
 # -------------------------------------------------------------------------
