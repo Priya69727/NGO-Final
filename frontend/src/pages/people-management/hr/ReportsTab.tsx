@@ -1,6 +1,7 @@
-import { Users, Building2, ClipboardList, DollarSign } from 'lucide-react';
+import { Users, Building2, ClipboardList, DollarSign, Download, FileText, ExternalLink } from 'lucide-react';
 import { ReportGrid, ACCENT } from '../../../components/people';
 import type { Department, StaffProfile, HrRequirement } from '../../../services/peopleApi';
+import { getEmployeeDocuments, printEmployeeReport } from '../../../lib/employeeReport';
 
 interface Props {
   departments: Department[];
@@ -64,9 +65,66 @@ export default function ReportsTab({ departments, employees, requirements }: Pro
     }));
 
   return (
-    <ReportGrid
-      accent={ACCENT.hr}
-      reports={[
+    <div className="flex flex-col gap-5">
+      <section className="card overflow-hidden">
+        <div className="card-header">
+          <div className="flex items-center gap-3">
+            <div className="rounded-xl bg-slate-100 p-2.5 text-slate-700"><FileText size={18} /></div>
+            <div>
+              <h2 className="card-title">Employee reports & scanned documents</h2>
+              <p className="mt-1 text-xs text-slate-500">Create an individual PDF report or open the scanned soft copies stored in each employee profile.</p>
+            </div>
+          </div>
+        </div>
+        {employees.length ? (
+          <div className="divide-y divide-slate-100">
+            {employees.map(employee => {
+              const documents = getEmployeeDocuments(employee);
+              const departmentName = (employee.departmentId && deptMap.get(employee.departmentId)) || 'Unassigned';
+              return (
+                <div key={employee.id} className="flex flex-col gap-3 px-5 py-4 lg:flex-row lg:items-center lg:justify-between">
+                  <div className="min-w-52">
+                    <div className="font-semibold text-slate-800">{employee.fullName}</div>
+                    <div className="text-xs text-slate-500">{employee.employeeCode} · {employee.jobTitle} · {departmentName}</div>
+                  </div>
+                  <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                    {documents.length ? documents.map(document => (
+                      <a
+                        key={`${employee.id}-${document.url}`}
+                        href={document.url}
+                        download
+                        className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:border-teal-300 hover:text-teal-700"
+                        title={`Download ${document.name}`}
+                      >
+                        <ExternalLink size={12} />
+                        <span className="max-w-40 truncate">{document.name}</span>
+                      </a>
+                    )) : <span className="text-xs text-amber-700">No scanned copies uploaded yet</span>}
+                  </div>
+                  <button
+                    className="btn-download shrink-0 text-xs"
+                    onClick={() => {
+                      try {
+                        printEmployeeReport(employee, departmentName);
+                      } catch (error) {
+                        alert(error instanceof Error ? error.message : 'Unable to create the employee report.');
+                      }
+                    }}
+                    title="Print or save as PDF"
+                  >
+                    <Download size={14} /> Employee PDF
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <p className="px-5 pb-5 text-sm text-slate-500">No employee records are available.</p>
+        )}
+      </section>
+      <ReportGrid
+        accent={ACCENT.hr}
+        reports={[
         {
           title: 'Employee Directory Report',
           description: 'Export all employee profiles, departments, job designations, status, and contact details.',
@@ -91,7 +149,8 @@ export default function ReportsTab({ departments, employees, requirements }: Pro
           icon: <DollarSign size={18} />,
           rows: payrollSummaryRows,
         },
-      ]}
-    />
+        ]}
+      />
+    </div>
   );
 }

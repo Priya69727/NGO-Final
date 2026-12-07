@@ -51,6 +51,7 @@ const applicationView = (application: VolunteerApplication): VApplication => ({
   motivation: application.motivation || '',
   appliedOn: displayDate(application.appliedOn),
   status: application.status === 'Applied' ? 'New' : application.status,
+  customAnswers: application.customAnswers,
 });
 
 const volunteerView = (

@@ -1,5 +1,7 @@
 import type { ReactNode } from 'react';
-import { Download } from 'lucide-react';
+import { Download, Printer } from 'lucide-react';
+import { printPeopleTableReport } from '../../lib/peopleReport';
+import type { ApplicationAnswer } from '../../services/peopleApi';
 
 export const ACCENT = { hr: '#243247', intern: '#2A8C82', volunteer: '#4779B8' } as const;
 
@@ -39,6 +41,23 @@ export function InfoGrid({ items }: { items: [string, ReactNode][] }) {
 
 export function SectionTitle({ children }: { children: ReactNode }) {
   return <h3 className="text-sm font-bold text-slate-800 mb-3" style={{ fontFamily: 'Nunito, sans-serif' }}>{children}</h3>;
+}
+
+export function ApplicationAnswers({ answers }: { answers?: ApplicationAnswer[] }) {
+  if (!answers?.length) return null;
+  return (
+    <section className="rounded-xl border border-slate-200 bg-slate-50 p-4">
+      <h3 className="mb-3 text-xs font-bold uppercase tracking-wide text-slate-600">Additional application answers</h3>
+      <dl className="grid gap-3 sm:grid-cols-2">
+        {answers.map(answer => (
+          <div key={answer.key}>
+            <dt className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">{answer.label}</dt>
+            <dd className="mt-1 whitespace-pre-wrap break-words text-sm text-slate-700">{answer.value}</dd>
+          </div>
+        ))}
+      </dl>
+    </section>
+  );
 }
 
 /** Inner tab pills for drawers (sub-tabs). */
@@ -104,7 +123,22 @@ export function ReportGrid({ reports, accent }: { reports: ReportDef[]; accent: 
             <p className="text-xs text-slate-500 mt-1">{r.description}</p>
             <p className="text-[11px] text-slate-400 mt-2">{r.rows.length} records · CSV</p>
           </div>
-          <button className="btn-download w-fit" onClick={() => downloadCsv(r.title.replace(/\W+/g, '_').toLowerCase(), r.rows)} aria-label={`Download ${r.title}`}><Download size={14} /> Download</button>
+          <div className="flex flex-wrap gap-2">
+            <button className="btn-download w-fit" onClick={() => downloadCsv(r.title.replace(/\W+/g, '_').toLowerCase(), r.rows)} aria-label={`Download ${r.title} as CSV`}><Download size={14} /> CSV</button>
+            <button
+              className="btn-secondary w-fit"
+              onClick={() => {
+                try {
+                  printPeopleTableReport(r.title, r.rows);
+                } catch (error) {
+                  alert(error instanceof Error ? error.message : 'Unable to create the report.');
+                }
+              }}
+              aria-label={`Print or save ${r.title} as PDF`}
+            >
+              <Printer size={14} /> PDF
+            </button>
+          </div>
         </div>
       ))}
     </div>

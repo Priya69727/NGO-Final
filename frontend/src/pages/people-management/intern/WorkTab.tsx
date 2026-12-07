@@ -49,7 +49,6 @@ export default function WorkTab({ interns, onRefreshStats }: Props) {
     setLoading(true);
     setError(null);
     try {
-      await peopleApi.archiveInternTaskHistory().catch(() => undefined);
       const res = await peopleApi.getInternTasks({ limit: 100 });
       setTasks(res.items);
     } catch (err: any) {

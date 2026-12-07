@@ -5,16 +5,13 @@ import PhoneField from '../components/people/PhoneField';
 import { useToast } from '../components/projects/Toast';
 import { peopleApi, type PeopleOpportunity } from '../services/peopleApi';
 import { isValidEmail } from '../lib/validation';
+import { defaultApplicationFields } from '../lib/opportunityForm';
 
 const emptyApplication = {
   fullName: '',
   email: '',
   phone: '',
-  message: '',
-  college: '',
-  degree: '',
-  skills: '',
-  experienceYears: '',
+  answers: {} as Record<string, string>,
 };
 
 export default function PublicOpportunityPage() {
@@ -32,6 +29,9 @@ export default function PublicOpportunityPage() {
     let active = true;
     setLoading(true);
     setError('');
+    setOpportunity(null);
+    setForm(emptyApplication);
+    setSubmitted(false);
     void peopleApi.getPublicOpportunity(slug)
       .then(result => { if (active) setOpportunity(result); })
       .catch(loadError => { if (active) setError(loadError instanceof Error ? loadError.message : 'This opportunity is unavailable.'); })
@@ -45,21 +45,37 @@ export default function PublicOpportunityPage() {
     if (!form.fullName.trim()) { setApplicationError('Enter your full name.'); return; }
     if (!isValidEmail(form.email)) { setApplicationError('Enter a valid email address.'); return; }
     if (!form.phone) { setApplicationError('Enter a valid phone number.'); return; }
-    if (opportunity?.opportunityType === 'Internship' && (!form.college.trim() || !form.degree.trim())) { setApplicationError('College / university and degree / course are required.'); return; }
-    if (opportunity?.opportunityType === 'Job' && (!form.degree.trim() || !form.experienceYears)) { setApplicationError('Qualification and years of experience are required.'); return; }
-    if (!form.skills.trim()) { setApplicationError('Enter at least one skill.'); return; }
-    if (!form.message.trim()) { setApplicationError(opportunity?.opportunityType === 'Volunteer' ? 'Tell us why you would like to volunteer.' : 'Enter a message.'); return; }
+    const applicationFields = opportunity?.applicationFields?.length
+      ? opportunity.applicationFields
+      : opportunity ? defaultApplicationFields(opportunity.opportunityType) : [];
+    for (const field of applicationFields) {
+      const value = (form.answers[field.key] ?? '').trim();
+      if (field.required && !value) {
+        setApplicationError(`${field.label} is required.`);
+        return;
+      }
+      if (field.type === 'number' && value && !Number.isFinite(Number(value))) {
+        setApplicationError(`${field.label} must be a valid number.`);
+        return;
+      }
+      if (field.type === 'select' && value && !field.options?.includes(value)) {
+        setApplicationError(`Choose a valid option for ${field.label}.`);
+        return;
+      }
+    }
     setSaving(true);
     try {
+      const skills = (form.answers.skills ?? '').split(',').map(skill => skill.trim()).filter(Boolean);
       await peopleApi.applyToPublicOpportunity(slug, {
         fullName: form.fullName.trim(),
         email: form.email.trim(),
         phone: form.phone,
-        message: form.message.trim(),
-        college: form.college.trim(),
-        degree: form.degree.trim(),
-        skills: form.skills.split(',').map(skill => skill.trim()).filter(Boolean),
-        experienceYears: form.experienceYears ? Number(form.experienceYears) : 0,
+        message: form.answers.message?.trim() ?? '',
+        college: form.answers.college?.trim() ?? '',
+        degree: form.answers.degree?.trim() ?? '',
+        skills,
+        experienceYears: form.answers.experienceYears ? Number(form.answers.experienceYears) : 0,
+        fieldAnswers: form.answers,
       });
       setSubmitted(true);
       toast.success('Your application has been successfully submitted.');
@@ -87,6 +103,10 @@ export default function PublicOpportunityPage() {
       </main>
     );
   }
+
+  const applicationFields = opportunity.applicationFields?.length
+    ? opportunity.applicationFields
+    : defaultApplicationFields(opportunity.opportunityType);
 
   return (
     <main className="min-h-screen bg-[#f5f7f5] text-slate-800">
@@ -128,16 +148,33 @@ export default function PublicOpportunityPage() {
                 <label className="text-xs font-semibold text-slate-700">Full name <span className="text-rose-600">*</span><input className="application-underline form-input mt-1" required minLength={2} maxLength={120} value={form.fullName} onChange={event => setForm(current => ({ ...current, fullName: event.target.value }))} autoComplete="name" /></label>
                 <label className="text-xs font-semibold text-slate-700">Email address <span className="text-rose-600">*</span><input className="application-underline form-input mt-1" required type="email" maxLength={254} value={form.email} onChange={event => setForm(current => ({ ...current, email: event.target.value }))} autoComplete="email" /></label>
                 <PhoneField label="Phone number" value={form.phone} required onChange={phone => setForm(current => ({ ...current, phone }))} underline />
-                {opportunity.opportunityType === 'Internship' && <>
-                  <label className="text-xs font-semibold text-slate-700">College / university <span className="text-rose-600">*</span><input className="application-underline form-input mt-1" required maxLength={200} value={form.college} onChange={event => setForm(current => ({ ...current, college: event.target.value }))} /></label>
-                  <label className="text-xs font-semibold text-slate-700">Degree / course <span className="text-rose-600">*</span><input className="application-underline form-input mt-1" required maxLength={200} value={form.degree} onChange={event => setForm(current => ({ ...current, degree: event.target.value }))} /></label>
-                </>}
-                {opportunity.opportunityType === 'Job' && <>
-                  <label className="text-xs font-semibold text-slate-700">Qualification <span className="text-rose-600">*</span><input className="application-underline form-input mt-1" required maxLength={200} value={form.degree} onChange={event => setForm(current => ({ ...current, degree: event.target.value }))} /></label>
-                  <label className="text-xs font-semibold text-slate-700">Years of experience <span className="text-rose-600">*</span><input className="application-underline form-input mt-1" required type="number" min="0" max="80" step="0.5" value={form.experienceYears} onChange={event => setForm(current => ({ ...current, experienceYears: event.target.value }))} /></label>
-                </>}
-                <label className="text-xs font-semibold text-slate-700">Skills, comma separated <span className="text-rose-600">*</span><input className="application-underline form-input mt-1" required maxLength={1000} value={form.skills} onChange={event => setForm(current => ({ ...current, skills: event.target.value }))} placeholder="e.g. outreach, research, communications" /></label>
-                <label className="text-xs font-semibold text-slate-700">{opportunity.opportunityType === 'Volunteer' ? 'Why would you like to volunteer?' : 'Message'} <span className="text-rose-600">*</span><textarea className="application-underline form-input mt-1 min-h-24" required maxLength={5000} value={form.message} onChange={event => setForm(current => ({ ...current, message: event.target.value }))} /></label>
+                {applicationFields.map(field => {
+                  const id = `application-${field.key}`;
+                  const value = form.answers[field.key] ?? '';
+                  const onChange = (nextValue: string) => setForm(current => ({
+                    ...current,
+                    answers: { ...current.answers, [field.key]: nextValue },
+                  }));
+                  const label = <label className="text-xs font-semibold text-slate-700" htmlFor={id}>{field.label}{field.required && <span className="text-rose-600"> *</span>}</label>;
+                  if (field.type === 'textarea') {
+                    return <div key={field.key}>{label}<textarea id={id} className="application-underline form-input mt-1 min-h-24" required={field.required} maxLength={5000} value={value} onChange={event => onChange(event.target.value)} /></div>;
+                  }
+                  if (field.type === 'select') {
+                    return <div key={field.key}>{label}<select id={id} className="application-underline form-input mt-1" required={field.required} value={value} onChange={event => onChange(event.target.value)}><option value="">Choose an option</option>{field.options?.map(option => <option key={option} value={option}>{option}</option>)}</select></div>;
+                  }
+                  return <div key={field.key}>{label}<input
+                    id={id}
+                    className="application-underline form-input mt-1"
+                    required={field.required}
+                    type={field.type}
+                    min={field.type === 'number' ? '0' : undefined}
+                    max={field.key === 'experienceYears' ? '80' : undefined}
+                    step={field.key === 'experienceYears' ? '0.5' : undefined}
+                    maxLength={field.type === 'text' ? 1000 : undefined}
+                    value={value}
+                    onChange={event => onChange(event.target.value)}
+                  /></div>;
+                })}
                 <button className="btn-primary mt-1 inline-flex items-center justify-center gap-2 !py-3" type="submit" disabled={saving}>{saving ? 'Submitting…' : 'Submit application'} {!saving && <ArrowUpRight size={16} />}</button>
               </form>
             </>

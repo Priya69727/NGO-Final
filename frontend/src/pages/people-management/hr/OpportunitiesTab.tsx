@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
-import { ArrowUpRight, Copy, ExternalLink, Plus, Share2 } from 'lucide-react';
+import { ArrowUpRight, Copy, ExternalLink, Plus, Share2, Trash2 } from 'lucide-react';
 import { Modal, SelectField, StatusBadge, TextAreaField, TextField } from '../../../components/people';
-import { peopleApi, type Department, type PeopleOpportunity } from '../../../services/peopleApi';
+import { peopleApi, type ApplicationFieldType, type Department, type PeopleOpportunity } from '../../../services/peopleApi';
+import { defaultApplicationFields, newApplicationField } from '../../../lib/opportunityForm';
 
 const blankOpportunity = {
   opportunityType: 'Job' as PeopleOpportunity['opportunityType'],
@@ -12,6 +13,7 @@ const blankOpportunity = {
   location: '',
   employmentType: '',
   closesOn: '',
+  applicationFields: defaultApplicationFields('Job'),
   status: 'Draft' as PeopleOpportunity['status'],
 };
 
@@ -48,6 +50,11 @@ export default function OpportunitiesTab({ departments }: { departments: Departm
     setError('');
     if (!form.title.trim()) { setError('Opportunity title is required.'); return; }
     if (!form.description.trim()) { setError('Opportunity description is required.'); return; }
+    if (form.applicationFields.some(field => !field.label.trim())) { setError('Every application question needs a label.'); return; }
+    if (form.applicationFields.some(field => field.type === 'select' && (field.options?.filter(option => option.trim()).length ?? 0) < 2)) {
+      setError('Dropdown questions need at least two choices.');
+      return;
+    }
     if (form.closesOn && form.status === 'Published' && form.closesOn < new Date().toISOString().slice(0, 10)) {
       setError('A published opportunity must have a future application deadline.');
       return;
@@ -138,6 +145,7 @@ export default function OpportunitiesTab({ departments }: { departments: Departm
                     location: item.location,
                     employmentType: item.employmentType,
                     closesOn: item.closesOn ?? '',
+                    applicationFields: item.applicationFields?.length ? item.applicationFields : defaultApplicationFields(item.opportunityType),
                     status: item.status === 'Expired' ? 'Closed' : item.status,
                   });
                   setError('');
@@ -153,7 +161,7 @@ export default function OpportunitiesTab({ departments }: { departments: Departm
 
       <Modal open={modalOpen} onClose={() => setModalOpen(false)} title={editing ? 'Edit opportunity' : 'Create an opportunity'} submitLabel={saving ? 'Saving…' : !editing && form.status === 'Published' ? 'Publish opportunity' : 'Save changes'} onSubmit={save} wide>
         {error && <div className="col-span-full rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700" role="alert">{error}</div>}
-        <SelectField label="Opportunity type" required value={form.opportunityType} onChange={value => setForm(current => ({ ...current, opportunityType: value as PeopleOpportunity['opportunityType'] }))} options={['Job', 'Internship', 'Volunteer']} />
+        <SelectField label="Opportunity type" required value={form.opportunityType} onChange={value => setForm(current => ({ ...current, opportunityType: value as PeopleOpportunity['opportunityType'], applicationFields: defaultApplicationFields(value as PeopleOpportunity['opportunityType']) }))} options={['Job', 'Internship', 'Volunteer']} />
         <SelectField label="Publication status" required value={form.status} onChange={value => setForm(current => ({ ...current, status: value as PeopleOpportunity['status'] }))} options={['Draft', 'Published']} />
         <TextField label="Title" required value={form.title} onChange={title => setForm(current => ({ ...current, title }))} placeholder="e.g. Community Outreach Intern" />
         <TextField label="Location" value={form.location} onChange={location => setForm(current => ({ ...current, location }))} placeholder="City or remote" />
@@ -162,6 +170,94 @@ export default function OpportunitiesTab({ departments }: { departments: Departm
         <TextField label="Application deadline" type="date" value={form.closesOn} onChange={closesOn => setForm(current => ({ ...current, closesOn }))} />
         <TextAreaField label="Description" required value={form.description} onChange={description => setForm(current => ({ ...current, description }))} placeholder="Describe the work, impact, and candidate profile." />
         <TextAreaField label="Requirements" value={form.requirements} onChange={requirements => setForm(current => ({ ...current, requirements }))} placeholder="Skills, qualifications, or availability expected." />
+        <section className="col-span-full mt-2 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-extrabold text-slate-800">Application form</h3>
+              <p className="mt-1 text-xs leading-5 text-slate-500">Tailor these questions to this opportunity. Name, email, and phone are always collected.</p>
+            </div>
+            <button type="button" className="btn-secondary !py-1.5 !text-xs" onClick={() => setForm(current => ({ ...current, applicationFields: [...current.applicationFields, newApplicationField()] }))}>
+              <Plus size={14} /> Add question
+            </button>
+          </div>
+          <div className="mt-4 flex flex-col gap-3">
+            {form.applicationFields.map((field, index) => (
+              <div key={field.key} className="rounded-lg border border-slate-200 bg-white p-3">
+                <div className="grid gap-3 md:grid-cols-[minmax(0,1.5fr)_minmax(130px,0.8fr)_auto_auto] md:items-end">
+                  <TextField
+                    label="Question label"
+                    value={field.label}
+                    required
+                    onChange={label => setForm(current => ({
+                      ...current,
+                      applicationFields: current.applicationFields.map((item, itemIndex) => itemIndex === index ? { ...item, label } : item),
+                    }))}
+                    placeholder="e.g. Languages spoken"
+                  />
+                  <SelectField
+                    label="Answer type"
+                    value={field.type}
+                    onChange={type => setForm(current => ({
+                      ...current,
+                      applicationFields: current.applicationFields.map((item, itemIndex) => {
+                        if (itemIndex !== index) return item;
+                        const { options, ...fieldWithoutOptions } = item;
+                        return type === 'select'
+                          ? { ...fieldWithoutOptions, type: type as ApplicationFieldType, options: options?.length ? options : ['Option 1', 'Option 2'] }
+                          : { ...fieldWithoutOptions, type: type as ApplicationFieldType };
+                      }),
+                    }))}
+                    options={[
+                      { label: 'Short answer', value: 'text' },
+                      { label: 'Long answer', value: 'textarea' },
+                      { label: 'Number', value: 'number' },
+                      { label: 'Date', value: 'date' },
+                      { label: 'Dropdown', value: 'select' },
+                    ]}
+                  />
+                  <label className="mb-2 inline-flex items-center gap-2 text-xs font-semibold text-slate-600">
+                    <input
+                      type="checkbox"
+                      checked={field.required}
+                      onChange={event => setForm(current => ({
+                        ...current,
+                        applicationFields: current.applicationFields.map((item, itemIndex) => itemIndex === index ? { ...item, required: event.target.checked } : item),
+                      }))}
+                    />
+                    Required
+                  </label>
+                  <button
+                    type="button"
+                    className="people-close-button mb-1"
+                    aria-label={`Remove ${field.label || `question ${index + 1}`}`}
+                    title="Remove question"
+                    onClick={() => setForm(current => ({ ...current, applicationFields: current.applicationFields.filter((_, itemIndex) => itemIndex !== index) }))}
+                  >
+                    <Trash2 size={16} />
+                  </button>
+                </div>
+                {field.type === 'select' && (
+                  <div className="mt-3">
+                    <TextField
+                      label="Dropdown choices (comma separated)"
+                      value={(field.options ?? []).join(', ')}
+                      required
+                      onChange={value => setForm(current => ({
+                        ...current,
+                        applicationFields: current.applicationFields.map((item, itemIndex) => itemIndex === index ? {
+                          ...item,
+                          options: value.split(',').map(option => option.trim()).filter(Boolean),
+                        } : item),
+                      }))}
+                      placeholder="e.g. Weekdays, Weekends"
+                    />
+                  </div>
+                )}
+              </div>
+            ))}
+            {!form.applicationFields.length && <p className="rounded-lg border border-dashed border-slate-300 p-4 text-center text-xs text-slate-500">No additional questions. Applicants will still provide their name and contact details.</p>}
+          </div>
+        </section>
       </Modal>
     </div>
   );

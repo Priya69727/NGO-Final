@@ -122,8 +122,26 @@ export interface HrApplicant {
   interviewNotes?: string;
   rating?: number | null;
   notes?: string;
+  customAnswers?: ApplicationAnswer[];
   createdAt?: string;
   updatedAt?: string;
+}
+
+export type ApplicationFieldType = 'text' | 'textarea' | 'number' | 'date' | 'select';
+
+export interface ApplicationFormField {
+  key: string;
+  label: string;
+  type: ApplicationFieldType;
+  required: boolean;
+  options?: string[];
+}
+
+export interface ApplicationAnswer {
+  key: string;
+  label: string;
+  type: ApplicationFieldType;
+  value: string;
 }
 
 export interface StaffAttendanceRecord {
@@ -323,6 +341,7 @@ export interface InternApplication {
   preferredDepartmentId?: string | null;
   durationWeeks?: number;
   reviewerRemarks?: string;
+  customAnswers?: ApplicationAnswer[];
   createdAt?: string;
   updatedAt?: string;
 }
@@ -415,6 +434,7 @@ export interface VolunteerApplication {
   phone?: string;
   skills?: string[];
   motivation?: string;
+  customAnswers?: ApplicationAnswer[];
   status: 'New' | 'Applied' | 'Under Review' | 'Approved' | 'Rejected';
   appliedOn: string;
   createdAt?: string;
@@ -524,6 +544,7 @@ export interface PeopleOpportunity {
   location: string;
   employmentType: string;
   closesOn?: string | null;
+  applicationFields: ApplicationFormField[];
   status: 'Draft' | 'Published' | 'Closed' | 'Expired';
   createdAt?: string;
 }
@@ -741,7 +762,7 @@ export const peopleApi = {
   getPublicOpportunity: (slug: string) => apiRequest<Omit<PeopleOpportunity, 'id' | 'status'>>(`/public/opportunities/${encodeURIComponent(slug)}`),
   applyToPublicOpportunity: (slug: string, data: {
     fullName: string; email: string; phone: string; message?: string; college?: string; degree?: string;
-    skills?: string[]; experienceYears?: number;
+    skills?: string[]; experienceYears?: number; fieldAnswers?: Record<string, string>;
   }) => apiRequest<{ message: string; applicationId: string }>(`/public/opportunities/${encodeURIComponent(slug)}/applications`, {
     method: 'POST', body: JSON.stringify(data),
   }),
