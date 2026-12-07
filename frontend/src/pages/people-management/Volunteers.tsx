@@ -47,6 +47,9 @@ const applicationView = (application: VolunteerApplication): VApplication => ({
   id: application.id,
   name: application.fullName,
   email: application.email,
+  targetKind: application.targetKind,
+  targetId: application.targetId,
+  targetLabel: application.targetLabel,
   skills: application.skills || [],
   motivation: application.motivation || '',
   appliedOn: displayDate(application.appliedOn),
@@ -102,6 +105,7 @@ const assignmentView = (assignment: VolunteerAssignment): Assignment => ({
   volunteerId: assignment.volunteerId,
   kind: assignment.assignmentKind === 'Event' ? 'Event' : 'Project',
   target: assignment.targetLabel || assignment.projectId || assignment.eventId || 'Assignment',
+  targetId: (assignment.assignmentKind === 'Event' ? assignment.eventId : assignment.projectId) || undefined,
   role: assignment.roleTitle,
   date: displayDate(assignment.startsOn),
   status: assignment.status === 'Active' ? 'Ongoing' : assignment.status === 'Completed' ? 'Completed' : assignment.status === 'Cancelled' ? 'Cancelled' : 'Upcoming',
@@ -193,6 +197,8 @@ export default function VolunteersPage() {
     try {
       await peopleApi.createVolunteerAssignment({
         volunteerId: assignment.volunteerId,
+        projectId: assignment.kind === 'Project' ? assignment.targetId : null,
+        eventId: assignment.kind === 'Event' ? assignment.targetId : null,
         roleTitle: assignment.role,
         startsOn: apiDate(assignment.date),
         status: assignmentStatus(assignment.status),
@@ -214,20 +220,6 @@ export default function VolunteersPage() {
       setNotice('Assignment status updated.');
     } catch (actionError) {
       setError(actionError instanceof Error ? actionError.message : 'Failed to update assignment status.');
-    }
-  };
-
-  const toggleAvailability = async (id: string, key: string) => {
-    const volunteer = volunteers.find(item => item.id === id);
-    if (!volunteer) return;
-    const next = volunteer.availability.includes(key)
-      ? volunteer.availability.filter(slot => slot !== key)
-      : [...volunteer.availability, key];
-    try {
-      await peopleApi.updateVolunteer(id, { availability: next.join(', ') });
-      await loadData();
-    } catch (actionError) {
-      setError(actionError instanceof Error ? actionError.message : 'Failed to update volunteer availability.');
     }
   };
 
@@ -297,8 +289,8 @@ export default function VolunteersPage() {
       {tab === 'dashboard' && <DashboardTab volunteers={volunteers} applications={applications} assignments={assignments} />}
       {tab === 'applications' && <ApplicationsTab applications={applications} volunteers={volunteers} onSet={setApplicationStatus} />}
       {tab === 'list' && <ListTab volunteers={volunteers} />}
-      {tab === 'assignments' && <AssignmentsTab volunteers={volunteers} assignments={assignments} onAdd={addAssignment} onStatus={updateAssignmentStatus} />}
-      {tab === 'skills' && <SkillsTab volunteers={volunteers} onToggle={toggleAvailability} />}
+      {tab === 'assignments' && <AssignmentsTab volunteers={volunteers} applications={applications} assignments={assignments} onAdd={addAssignment} onStatus={updateAssignmentStatus} />}
+      {tab === 'skills' && <SkillsTab volunteers={volunteers} />}
       {tab === 'performance' && <PerformanceTab volunteers={volunteers} onFeedback={addFeedback} onRate={addRating} />}
       {tab === 'certificates' && <CertificatesTab volunteers={volunteers} items={recognitions} onAdd={addRecognition} />}
       {tab === 'reports' && <ReportsTab volunteers={volunteers} assignments={assignments} records={records} />}

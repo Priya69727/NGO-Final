@@ -5,10 +5,11 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import text
 
 from app.api import people as people_api_module
-from app.api.records import _metadata, _tables
+from app.api.records import _metadata, _table, _tables, _validate_people_values
 from app.models import User
 
 
@@ -266,10 +267,14 @@ def _install_people_test_tables(db_session_factory):
             id TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
             full_name TEXT NOT NULL,
             email TEXT NOT NULL,
+            user_id TEXT,
             phone TEXT NOT NULL DEFAULT '',
             skills JSON NOT NULL DEFAULT '[]',
             motivation TEXT NOT NULL DEFAULT '',
             status TEXT NOT NULL DEFAULT 'New',
+            target_kind TEXT,
+            target_id TEXT,
+            target_label TEXT NOT NULL DEFAULT '',
             applied_on TEXT DEFAULT CURRENT_TIMESTAMP,
             opportunity_id TEXT,
             custom_answers JSON NOT NULL DEFAULT '[]',
@@ -505,6 +510,58 @@ def test_hr_recruitment_and_employee_conversion(client, db_session_factory):
     assert dash_data["totalEmployees"] == 1
     assert dash_data["activeEmployees"] == 1
     assert dash_data["openRequirements"] == 1
+
+
+def test_volunteer_assignment_requires_a_non_rejected_matching_application(db_session_factory):
+    _install_people_test_tables(db_session_factory)
+
+    with db_session_factory() as db:
+        db.execute(
+            text(
+                "INSERT INTO volunteer_profiles (id, full_name, email) "
+                "VALUES ('vol-1', 'Aarav Sharma', 'aarav@example.org')"
+            )
+        )
+        db.execute(
+            text(
+                "INSERT INTO volunteer_applications "
+                "(id, full_name, email, status, target_kind, target_id) "
+                "VALUES ('app-1', 'Aarav Sharma', 'aarav@example.org', 'Applied', 'Project', 'project-1'), "
+                "('app-2', 'Aarav Sharma', 'aarav@example.org', 'Rejected', 'Event', 'event-1')"
+            )
+        )
+        assignments = _table(db, "volunteer-assignments")
+        base_values = {
+            "volunteer_id": "vol-1",
+            "assignment_kind": "Project",
+            "project_id": "project-1",
+            "role_title": "Volunteer",
+        }
+
+        _validate_people_values(db, "volunteer-assignments", assignments, dict(base_values))
+
+        with pytest.raises(HTTPException) as wrong_project:
+            _validate_people_values(
+                db,
+                "volunteer-assignments",
+                assignments,
+                {**base_values, "project_id": "project-2"},
+            )
+        assert wrong_project.value.status_code == 409
+
+        with pytest.raises(HTTPException) as rejected_event:
+            _validate_people_values(
+                db,
+                "volunteer-assignments",
+                assignments,
+                {
+                    "volunteer_id": "vol-1",
+                    "assignment_kind": "Event",
+                    "event_id": "event-1",
+                    "role_title": "Volunteer",
+                },
+            )
+        assert rejected_event.value.status_code == 409
 
 
 def test_intern_and_volunteer_workflows(client, db_session_factory):

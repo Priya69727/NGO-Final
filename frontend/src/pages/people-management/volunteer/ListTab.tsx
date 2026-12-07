@@ -4,14 +4,14 @@ import { DAYS, SKILLS, SLOTS, type Volunteer } from './data';
 
 const SUB = ['Personal Details', 'Contact Details', 'Skills', 'Availability', 'Volunteer History'];
 
-export function AvailabilityGrid({ slots, onToggle }: { slots: string[]; onToggle?: (key: string) => void }) {
+export function AvailabilityGrid({ slots }: { slots: string[] }) {
   return (
     <div className="overflow-x-auto"><table className="text-xs border-separate border-spacing-1" aria-label="Availability grid">
       <thead><tr><th />{DAYS.map(d => <th key={d} className="font-semibold text-slate-500 px-2">{d}</th>)}</tr></thead>
       <tbody>{SLOTS.map(s => (<tr key={s}><th className="text-left font-semibold text-slate-500 pr-2">{s}</th>
         {DAYS.map(d => { const k = `${d}-${s}`; const on = slots.includes(k); return (
-          <td key={k}><button type="button" disabled={!onToggle} aria-pressed={on} aria-label={`${d} ${s}`} onClick={() => onToggle?.(k)}
-            className={`w-9 h-8 rounded-md transition-colors ${on ? 'bg-rose-500/80 hover:bg-rose-500' : 'bg-slate-100 hover:bg-slate-200'} ${onToggle ? '' : 'cursor-default'}`} /></td>); })}</tr>))}</tbody>
+          <td key={k}><button type="button" disabled aria-pressed={on} aria-label={`${d} ${s}`}
+            className={`w-9 h-8 rounded-md cursor-default ${on ? 'bg-rose-500/80' : 'bg-slate-100'}`} /></td>); })}</tr>))}</tbody>
     </table></div>
   );
 }

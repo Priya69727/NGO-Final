@@ -1,22 +1,37 @@
 import { useState } from 'react';
 import { Plus } from 'lucide-react';
 import { DataTable, DetailDrawer, InfoGrid, Modal, SelectField, StatusBadge, TextAreaField, TextField, ACCENT, PageTabs, type Column } from '../../../components/people';
-import { EVENTS, PROJECTS, type Assignment, type Volunteer } from './data';
+import { type Assignment, type VApplication, type Volunteer } from './data';
 
-interface Props { volunteers: Volunteer[]; assignments: Assignment[]; onAdd: (a: Assignment) => void; onStatus: (id: string, s: Assignment['status']) => void }
+interface Props { volunteers: Volunteer[]; applications: VApplication[]; assignments: Assignment[]; onAdd: (a: Assignment) => void; onStatus: (id: string, s: Assignment['status']) => void }
 const VIEWS = [{ id: 'Project', label: 'Project Assignments' }, { id: 'Event', label: 'Event Assignments' }, { id: 'History', label: 'Assignment History' }];
 
-export default function AssignmentsTab({ volunteers, assignments, onAdd, onStatus }: Props) {
+export default function AssignmentsTab({ volunteers, applications, assignments, onAdd, onStatus }: Props) {
   const [view, setView] = useState('Project'); const [open, setOpen] = useState(false); const [selId, setSelId] = useState<string | null>(null);
-  const [f, setF] = useState({ volunteerId: volunteers[0]?.id ?? '', kind: 'Project', target: PROJECTS[0], role: '', date: '', responsibilities: '' });
-  const set = (k: keyof typeof f) => (v: string) => setF(p => ({ ...p, [k]: v, ...(k === 'kind' ? { target: v === 'Project' ? PROJECTS[0] : EVENTS[0] } : {}) }));
+  const [f, setF] = useState({ volunteerId: volunteers.find(v => v.status === 'Active')?.id ?? '', kind: 'Project', target: '', role: '', date: '', responsibilities: '' });
+  const set = (k: keyof typeof f) => (v: string) => setF(p => ({ ...p, [k]: v, ...(k === 'kind' || k === 'volunteerId' ? { target: '' } : {}) }));
   const vname = (id: string) => volunteers.find(v => v.id === id)?.name ?? id;
   const sel = assignments.find(a => a.id === selId) ?? null;
   const rows = view === 'History' ? assignments.filter(a => a.status === 'Completed') : assignments.filter(a => a.kind === view && a.status !== 'Completed');
+  const selectedVolunteer = volunteers.find(v => v.id === f.volunteerId);
+  const targetOptions = applications.reduce<{ label: string; value: string }[]>((options, application) => {
+    if (
+      selectedVolunteer &&
+      application.email.toLowerCase() === selectedVolunteer.email.toLowerCase() &&
+      application.status !== 'Rejected' &&
+      application.targetKind === f.kind &&
+      application.targetId &&
+      !options.some(option => option.value === application.targetId)
+    ) {
+      options.push({ label: application.targetLabel || application.targetId, value: application.targetId });
+    }
+    return options;
+  }, []);
 
   const submit = () => {
-    if (!f.role.trim()) return;
-    onAdd({ id: `AS-${String(assignments.length + 1).padStart(3, '0')}`, volunteerId: f.volunteerId, kind: f.kind as Assignment['kind'], target: f.target, role: f.role.trim(), date: f.date || 'TBD', status: 'Upcoming', responsibilities: f.responsibilities });
+    const target = targetOptions.find(option => option.value === f.target);
+    if (!f.role.trim() || !target) return;
+    onAdd({ id: `AS-${String(assignments.length + 1).padStart(3, '0')}`, volunteerId: f.volunteerId, kind: f.kind as Assignment['kind'], target: target.label, targetId: target.value, role: f.role.trim(), date: f.date || 'TBD', status: 'Upcoming', responsibilities: f.responsibilities });
     setOpen(false); setF(p => ({ ...p, role: '', date: '', responsibilities: '' }));
   };
   const cols: Column<Assignment>[] = [
@@ -34,7 +49,8 @@ export default function AssignmentsTab({ volunteers, assignments, onAdd, onStatu
       <Modal open={open} onClose={() => setOpen(false)} title="Assign Volunteer" submitLabel="Assign" onSubmit={submit}>
         <SelectField label="Volunteer" value={f.volunteerId} onChange={set('volunteerId')} options={volunteers.filter(v => v.status === 'Active').map(v => ({ label: `${v.displayId} - ${v.name}`, value: v.id }))} wide />
         <SelectField label="Type" value={f.kind} onChange={set('kind')} options={['Project', 'Event']} />
-        <SelectField label={f.kind} value={f.target} onChange={set('target')} options={f.kind === 'Project' ? PROJECTS : EVENTS} />
+        <SelectField label={`${f.kind} applied for`} value={f.target} onChange={set('target')} options={[{ label: targetOptions.length ? 'Select an applied-for opportunity' : `No matching ${f.kind.toLowerCase()} applications`, value: '' }, ...targetOptions]} required disabled={!targetOptions.length} wide />
+        {!targetOptions.length && <p className="sm:col-span-2 text-xs text-slate-500">The selected volunteer must apply for a {f.kind.toLowerCase()} before an assignment can be created.</p>}
         <TextField label="Role" value={f.role} onChange={set('role')} required />
         <TextField label="Date" value={f.date} onChange={set('date')} placeholder="e.g. 30 Oct 2025" />
         <TextAreaField label="Responsibilities" value={f.responsibilities} onChange={set('responsibilities')} />
