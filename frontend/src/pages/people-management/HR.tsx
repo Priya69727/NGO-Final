@@ -12,6 +12,7 @@ import PayrollTab from './hr/PayrollTab';
 import ReportsTab from './hr/ReportsTab';
 import OpportunitiesTab from './hr/OpportunitiesTab';
 import { peopleApi, type Department, type StaffProfile, type HrRequirement } from '../../services/peopleApi';
+import HrProjectNotifications from '../../components/resources/HrProjectNotifications';
 
 const TABS = [
   { id: 'dashboard', label: 'HR Dashboard' },
@@ -109,6 +110,7 @@ export default function HRPage() {
       )}
 
       <PageTabs tabs={TABS} active={tab} onChange={setTab} accent={ACCENT.hr} />
+      
 
       {tab === 'dashboard' && <DashboardTab onNavigateTab={setTab} />}
 
@@ -126,11 +128,14 @@ export default function HRPage() {
       )}
 
       {tab === 'requirements' && (
-        <RequirementsTab
-          departments={departments}
-          onRefreshStats={() => void loadData()}
-          onSelectRequirementForRecruitment={handleSelectRequirementForRecruitment}
-        />
+        <>
+          <HrProjectNotifications />
+          <RequirementsTab
+            departments={departments}
+            onRefreshStats={() => void loadData()}
+            onSelectRequirementForRecruitment={handleSelectRequirementForRecruitment}
+          />
+        </>
       )}
 
       {tab === 'recruitment' && (
