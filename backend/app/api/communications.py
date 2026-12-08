@@ -14,8 +14,8 @@ from app.dependencies import CurrentUser, DbSession
 # Register specific routes before generic CRUD routes to avoid route conflicts.
 router = APIRouter(tags=["communications"])
 
-STAFF_ROLES = {"Admin", "Project Manager", "Staff"}
-MESSAGE_ROLES = {"Admin", "Project Manager", "Staff", "Volunteer", "Board", "Member"}
+STAFF_ROLES = {"Admin", "Project Manager", "Staff", "HR"}
+MESSAGE_ROLES = {"Admin", "Project Manager", "Staff", "HR", "Volunteer", "Board", "Member"}
 
 RELATED_TABLES = {
     "Donor": ("donors", "donor_id"),
@@ -391,7 +391,7 @@ def list_announcements(user: CurrentUser, db: DbSession):
         WHERE audience = 'All'
            OR (
                 audience = 'Staff'
-                AND :role IN ('Admin', 'Project Manager', 'Staff')
+                AND :role IN ('Admin', 'Project Manager', 'HR', 'Staff')
            )
            OR (
                 audience = 'Volunteers'
@@ -672,7 +672,7 @@ def create_followup(
         FROM users
         WHERE id = :id
           AND is_active = true
-          AND role IN ('Admin', 'Project Manager', 'Staff')
+          AND role IN ('Admin', 'Project Manager', 'Staff', 'HR')
     """), {"id": assigned_to}).first()
 
     if not assignee:

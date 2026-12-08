@@ -305,25 +305,22 @@ PLAN_SECTIONS = {
         ],
         "required": ["coreTeam", "workingTeam"],
     },
+
     "hr": {
         "title": "Human Resources",
         "fields": [
             "teamLead",
-            "staffAssigned",
             "volunteersRequired",
             "volunteerRoles",
-            "externalConsultants",
             "trainingNeeds",
 
             "authorityStaff",
             "authorityStaffCount",
-
             "officeStaff",
             "officeStaffCount",
-
             "fieldStaff",
             "fieldStaffCount",
-
+            "externalConsultants",
             "externalConsultantsCount",
 
             "requestingDepartment",
@@ -332,13 +329,12 @@ PLAN_SECTIONS = {
             "joiningDate",
             "engagementDuration",
             "salaryRange",
-
-            "staffQuantity",
             "salaryPackage",
-            "totalSalaryCost"
+            "totalSalaryCost",
         ],
-        "required": ["teamLead", "staffAssigned", "volunteersRequired"],
+        "required": ["teamLead", "volunteersRequired"],
     },
+
     "operations": {
         "title": "Operations and Logistics",
         "fields": [

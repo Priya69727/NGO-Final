@@ -31,7 +31,7 @@ const RULES: [prefix: string, roles: AppRole[]][] = [
   ['/occasions', ['Admin', 'Staff']],
   ['/engagement', ['Admin', 'Staff']],
   ['/outcomes', ['Admin', 'Staff']],
-  ['/communication', ['Admin', 'Project Manager', 'Staff', 'Volunteer', 'Board']],
+  ['/communication', ['Admin', 'Project Manager', 'HR', 'Staff', 'Volunteer', 'Board']],
   ['/birthday-project', ['Admin', 'Staff']],
   ['/donor-management', ['Admin', 'Staff']],
   ['/admin', ['Admin']],

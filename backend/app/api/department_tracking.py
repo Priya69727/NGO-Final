@@ -11,7 +11,7 @@ from app.dependencies import CurrentUser, DbSession
 
 router = APIRouter(prefix="/api", tags=["department tracking"])
 WRITE_ROLES = {"Admin", "Project Manager", "Staff"}
-READ_ROLES = WRITE_ROLES | {"Volunteer"}
+READ_ROLES = WRITE_ROLES | {"Volunteer", "HR"}
 MAX_FILE_SIZE = 10 * 1024 * 1024
 ALLOWED_TYPES = {
     ".pdf": {"application/pdf"},
@@ -187,15 +187,26 @@ def submit_project_hr_requirements(proposal_id: str, user: CurrentUser, db: DbSe
         """), {"title":title,"urgency":urgency,"openings":openings,"description":str(item.get("description", ""))[:3000],"skills":str(item.get("skills", ""))[:2000],"designation":str(item.get("designation", title))[:200],"proposal":pid}).mappings().one()
         created.append(dict(req))
         req_id = str(req["id"])
-        # Notify HR department users and administrators; if no HR user is linked, notify Admins.
+        # Notify all HR-role users, HR department users and Admins.
         db.execute(text("""
-          INSERT INTO user_notifications(user_id,title,message,entity_type,entity_id)
-          SELECT DISTINCT u.id,'New project HR requirement',:message,'hr_requirement',CAST(:rid AS uuid)
-          FROM users u
-          LEFT JOIN staff_profiles sp ON sp.user_id=u.id
-          LEFT JOIN departments d ON d.id=sp.department_id
-          WHERE u.role='Admin' OR (d.id IS NOT NULL AND lower(d.name) LIKE '%hr%')
-        """), {"message":f"{proposal['title']}: {title} ({openings} position(s)) needs HR review.","rid":req_id})
+            INSERT INTO user_notifications
+                (user_id, title, message, entity_type, entity_id)
+            SELECT DISTINCT
+                u.id,
+                'New project HR requirement',
+                :message,
+                'hr_requirement',
+                CAST(:rid AS uuid)
+            FROM users u
+            LEFT JOIN staff_profiles sp ON sp.user_id = u.id
+            LEFT JOIN departments d ON d.id = sp.department_id
+            WHERE
+                LOWER(TRIM(u.role)) IN ('admin', 'hr')
+                OR LOWER(TRIM(COALESCE(d.name, ''))) LIKE '%hr%'
+        """), {
+            "message": f"{proposal['title']}: {title} ({openings} position(s)) needs HR review.",
+            "rid": req_id
+        })
     if not created:
         raise ApiError(422, "No valid HR requirements were provided.")
     db.commit()
