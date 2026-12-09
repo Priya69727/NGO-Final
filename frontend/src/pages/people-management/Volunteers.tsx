@@ -90,7 +90,9 @@ const volunteerView = (
     joined: displayDate(profile.joinedOn),
     skills: profile.skills || [],
     availability,
-    hours: volunteerAttendance.reduce((sum, item) => sum + Number(item.hours || 0), 0),
+    hours: volunteerAttendance
+      .filter(item => item.status === 'Present' || item.status === 'Late')
+      .reduce((sum, item) => sum + Number(item.hours || 0), 0),
     tasksDone: completedAssignments,
     tasksTotal: Math.max(volunteerAssignments.length, 1),
     rating: ratings.length ? ratings.reduce((sum, value) => sum + value, 0) / ratings.length : 0,
