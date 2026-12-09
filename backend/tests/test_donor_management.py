@@ -47,6 +47,14 @@ def _install_donor_tables(db_session_factory):
             fundraising_channels TEXT NOT NULL DEFAULT 'Online, CSR, Direct',
             project_id TEXT,
             goal_amount NUMERIC NOT NULL DEFAULT 0,
+            manual_raised_amount NUMERIC NOT NULL DEFAULT 0,
+            manual_gifts_count INTEGER NOT NULL DEFAULT 0,
+            materials_raised_summary TEXT NOT NULL DEFAULT '',
+            target_people INTEGER NOT NULL DEFAULT 0,
+            people_reached INTEGER NOT NULL DEFAULT 0,
+            cover_image_url TEXT NOT NULL DEFAULT '',
+            attachments JSON NOT NULL DEFAULT '[]',
+            progress_notes TEXT NOT NULL DEFAULT '',
             currency TEXT NOT NULL DEFAULT 'INR',
             starts_on DATE,
             ends_on DATE,
@@ -863,13 +871,117 @@ def test_campaign_crud_validation_and_ngo_fields(client, db_session_factory):
     assert listed.status_code == 200
     assert len(listed.json()["items"]) == 1
 
+    # Completion date before start date is rejected cleanly
+    bad_complete = client.post(
+        f"/api/campaigns/{camp['id']}/complete",
+        json={"endsOn": "2026-11-15", "completionNotes": "Invalid early date"},
+    )
+    assert bad_complete.status_code == 422
+
+    # End & complete campaign via dedicated lifecycle endpoint
+    completed = client.post(
+        f"/api/campaigns/{camp['id']}/complete",
+        json={"endsOn": "2026-12-28", "completionNotes": "Distributed 500 relief kits cleanly."},
+    )
+    assert completed.status_code == 200, completed.text
+    comp_body = completed.json()
+    assert comp_body["status"] == "Completed"
+    assert comp_body["endsOn"].startswith("2026-12-28")
+    assert "Distributed 500 relief kits cleanly." in comp_body["description"]
+
+    # Reopen / update campaign
     patched = client.patch(
         f"/api/campaigns/{camp['id']}",
-        json={"status": "Completed", "goalAmount": 600000},
+        json={"status": "Active", "goalAmount": 600000},
     )
     assert patched.status_code == 200, patched.text
-    assert patched.json()["status"] == "Completed"
+    assert patched.json()["status"] == "Active"
     assert patched.json()["goalAmount"] == pytest.approx(600000.0)
+
+    # Upload campaign image & document and verify retrieval
+    png_bytes = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDRtest"
+    img_res = client.post(
+        "/api/campaigns/attachments",
+        files={"file": ("drive_banner.png", png_bytes, "image/png")},
+    )
+    assert img_res.status_code == 200, img_res.text
+    img_att = img_res.json()
+    assert img_att["kind"] == "image"
+    assert img_att["url"].startswith("/api/campaigns/attachments/")
+
+    bad_upload = client.post(
+        "/api/campaigns/attachments",
+        files={"file": ("malware.exe", b"MZtest", "application/octet-stream")},
+    )
+    assert bad_upload.status_code == 400
+
+    # Update progress, gifts count, materials raised, people reached & media
+    prog = client.post(
+        f"/api/campaigns/{camp['id']}/progress",
+        json={
+            "manualRaisedAmount": 75000,
+            "manualGiftsCount": 14,
+            "materialsRaisedSummary": "150 Blankets, 45 Food Kits",
+            "peopleReached": 320,
+            "targetPeople": 500,
+            "progressNotes": "Week 2: Distributed winter kits across 3 shelters.",
+            "coverImageUrl": img_att["url"],
+            "attachments": [img_att],
+        },
+    )
+    assert prog.status_code == 200, prog.text
+    prog_body = prog.json()
+    assert prog_body["raisedAmount"] == pytest.approx(75000.0)
+    assert prog_body["donationsCount"] == 14
+    assert prog_body["materialsRaisedSummary"] == "150 Blankets, 45 Food Kits"
+    assert prog_body["peopleReached"] == 320
+    assert prog_body["targetPeople"] == 500
+    assert prog_body["coverImageUrl"] == img_att["url"]
+    assert len(prog_body["attachments"]) == 1
+
+    # Link a Monetary & Material donation to this campaign and verify auto + manual combination
+    linked_mon = client.post(
+        "/api/contributions",
+        json={
+            "donorName": "Meera Nair",
+            "donorEmail": "meera@example.org",
+            "donationType": "Monetary",
+            "amount": 25000,
+            "currency": "INR",
+            "status": "Received",
+            "campaignId": camp["id"],
+        },
+    )
+    assert linked_mon.status_code == 201, linked_mon.text
+
+    linked_mat = client.post(
+        "/api/contributions",
+        json={
+            "donorName": "Rohan Das",
+            "donationType": "Material",
+            "amount": 0,
+            "status": "Received",
+            "campaignId": camp["id"],
+            "deliveryMode": "Drop-off",
+            "materialItems": [{"category": "Clothes", "subcategory": "Blankets", "quantity": 40, "unit": "pieces"}],
+        },
+    )
+    assert linked_mat.status_code == 201, linked_mat.text
+
+    refetched = client.get(f"/api/campaigns/{camp['id']}")
+    assert refetched.status_code == 200
+    ref_body = refetched.json()
+    assert ref_body["linkedRaisedAmount"] == pytest.approx(25000.0)
+    assert ref_body["raisedAmount"] == pytest.approx(100000.0)
+    assert ref_body["linkedGiftsCount"] == 2
+    assert ref_body["donationsCount"] == 16
+    assert "Blankets" in ref_body["linkedMaterialSummary"]
+
+    # Clean up uploaded test file on disk
+    from app.api.donors import CAMPAIGN_UPLOAD_DIR
+    uploaded_path = CAMPAIGN_UPLOAD_DIR / img_att["url"].split("/")[-1]
+    if uploaded_path.exists():
+        uploaded_path.unlink()
 
     # Delete campaign
     assert client.delete(f"/api/campaigns/{camp['id']}").status_code == 204

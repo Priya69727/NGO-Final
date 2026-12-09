@@ -3,24 +3,34 @@ import {
   AlertCircle,
   BellRing,
   Check,
+  CheckCircle2,
   CircleDollarSign,
   Download,
   Eye,
+  FileText,
+  Image as ImageIcon,
   Mail,
   MessageSquare,
+  Package,
+  PauseCircle,
   Pencil,
   Phone,
+  PlayCircle,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   ShieldCheck,
   Target,
   Trash2,
   TrendingUp,
+  Upload,
   Users,
+  X,
 } from 'lucide-react';
 import { apiList } from '../../services/apiClient';
 import {
+  completeCampaign,
   createCampaign,
   createDonorInteraction,
   deleteCampaign,
@@ -30,7 +40,10 @@ import {
   listDonorInteractions,
   listDonors,
   updateCampaign,
+  updateCampaignProgress,
   updateDonorInteraction,
+  uploadCampaignAttachment,
+  type CampaignAttachment,
   type CampaignRecord,
   type DonorInteractionRecord,
   type DonorRecord,
@@ -68,6 +81,123 @@ interface ProjectLite {
   name: string;
 }
 
+function CampaignMediaPicker({
+  attachments,
+  coverImageUrl,
+  onChangeAttachments,
+  onChangeCover,
+  onError,
+}: {
+  attachments: CampaignAttachment[];
+  coverImageUrl: string;
+  onChangeAttachments: (next: CampaignAttachment[]) => void;
+  onChangeCover: (url: string) => void;
+  onError: (msg: string) => void;
+}) {
+  const [uploading, setUploading] = useState(false);
+
+  const handleFiles = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    setUploading(true);
+    try {
+      const uploaded: CampaignAttachment[] = [];
+      for (const file of Array.from(files)) {
+        const item = await uploadCampaignAttachment(file);
+        uploaded.push(item);
+      }
+      const next = [...attachments, ...uploaded];
+      onChangeAttachments(next);
+      if (!coverImageUrl) {
+        const firstImg = uploaded.find((a) => a.kind === 'image') ?? next.find((a) => a.kind === 'image');
+        if (firstImg) onChangeCover(firstImg.url);
+      }
+    } catch (err) {
+      onError(err instanceof Error ? err.message : 'Unable to upload file.');
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  return (
+    <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <div className="text-xs font-bold text-slate-700">Campaign Images &amp; Documents</div>
+          <div className="text-[11px] text-slate-500">Upload photos (PNG/JPG/WEBP) or documents (PDF/DOCX/XLSX/CSV, max 10MB)</div>
+        </div>
+        <label className="btn-secondary !py-1.5 !px-3 text-xs cursor-pointer">
+          <Upload size={13} /> {uploading ? 'Uploading…' : 'Add Images / Docs'}
+          <input
+            type="file"
+            multiple
+            accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.csv,.txt"
+            className="hidden"
+            disabled={uploading}
+            onChange={(e) => {
+              void handleFiles(e.target.files);
+              e.target.value = '';
+            }}
+          />
+        </label>
+      </div>
+
+      {attachments.length > 0 && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          {attachments.map((att) => {
+            const isCover = att.kind === 'image' && coverImageUrl === att.url;
+            return (
+              <div key={att.id} className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white p-2 text-xs">
+                <div className="flex items-center gap-2 min-w-0">
+                  {att.kind === 'image' ? (
+                    <img src={att.url} alt={att.name} className="h-10 w-10 rounded object-cover border border-slate-200 shrink-0" />
+                  ) : (
+                    <div className="flex h-10 w-10 items-center justify-center rounded bg-slate-100 text-slate-500 shrink-0">
+                      <FileText size={16} />
+                    </div>
+                  )}
+                  <div className="min-w-0">
+                    <a href={att.url} target="_blank" rel="noreferrer" className="block truncate font-medium text-slate-800 hover:text-teal-700">
+                      {att.name}
+                    </a>
+                    <div className="flex items-center gap-2 text-[10px] text-slate-400">
+                      <span>{att.kind === 'image' ? 'Image' : 'Document'}</span>
+                      {att.size > 0 && <span>· {Math.max(1, Math.round(att.size / 1024))} KB</span>}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  {att.kind === 'image' && (
+                    <button
+                      type="button"
+                      className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                        isCover ? 'bg-teal-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-teal-50 hover:text-teal-700'
+                      }`}
+                      onClick={() => onChangeCover(isCover ? '' : att.url)}
+                    >
+                      {isCover ? 'Cover' : 'Set Cover'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="p-1 text-slate-400 hover:text-rose-600"
+                    title="Remove file"
+                    onClick={() => {
+                      onChangeAttachments(attachments.filter((item) => item.id !== att.id));
+                      if (coverImageUrl === att.url) onChangeCover('');
+                    }}
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function DonorManagementCampaigns() {
   const [statusFilter, setStatusFilter] = useState('All');
   const [causeFilter, setCauseFilter] = useState('All');
@@ -82,6 +212,23 @@ export function DonorManagementCampaigns() {
   const [editingCampaign, setEditingCampaign] = useState<CampaignRecord | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [deletingCampaign, setDeletingCampaign] = useState<CampaignRecord | null>(null);
+  const [completingCampaign, setCompletingCampaign] = useState<CampaignRecord | null>(null);
+  const [completeEndDate, setCompleteEndDate] = useState('');
+  const [completeNotes, setCompleteNotes] = useState('');
+  const [completeError, setCompleteError] = useState<string | null>(null);
+  const [statusBusyId, setStatusBusyId] = useState<string | null>(null);
+
+  // Dedicated Progress & Impact modal
+  const [progressCampaign, setProgressCampaign] = useState<CampaignRecord | null>(null);
+  const [pManualRaised, setPManualRaised] = useState('0');
+  const [pManualGifts, setPManualGifts] = useState('0');
+  const [pMaterialsSummary, setPMaterialsSummary] = useState('');
+  const [pPeopleReached, setPPeopleReached] = useState('0');
+  const [pTargetPeople, setPTargetPeople] = useState('0');
+  const [pProgressNotes, setPProgressNotes] = useState('');
+  const [pCoverUrl, setPCoverUrl] = useState('');
+  const [pAttachments, setPAttachments] = useState<CampaignAttachment[]>([]);
+  const [pError, setPError] = useState<string | null>(null);
 
   // Form fields
   const [fName, setFName] = useState('');
@@ -91,6 +238,7 @@ export function DonorManagementCampaigns() {
   const [fCurrency, setFCurrency] = useState('INR');
   const [fGoal, setFGoal] = useState('500000');
   const [fTargetDonors, setFTargetDonors] = useState('50');
+  const [fTargetPeople, setFTargetPeople] = useState('250');
   const [fStartsOn, setFStartsOn] = useState('');
   const [fEndsOn, setFEndsOn] = useState('');
   const [fProjectId, setFProjectId] = useState('');
@@ -98,6 +246,8 @@ export function DonorManagementCampaigns() {
   const [fChannels, setFChannels] = useState<string[]>(['Online', 'CSR', 'Direct Outreach']);
   const [fTax80g, setFTax80g] = useState(true);
   const [fDescription, setFDescription] = useState('');
+  const [fCoverUrl, setFCoverUrl] = useState('');
+  const [fAttachments, setFAttachments] = useState<CampaignAttachment[]>([]);
 
   const load = async () => {
     setLoading(true);
@@ -129,6 +279,7 @@ export function DonorManagementCampaigns() {
     setFCurrency('INR');
     setFGoal('');
     setFTargetDonors('');
+    setFTargetPeople('');
     setFStartsOn('');
     setFEndsOn('');
     setFProjectId('');
@@ -136,6 +287,8 @@ export function DonorManagementCampaigns() {
     setFChannels(['Online', 'CSR', 'Direct Outreach']);
     setFTax80g(true);
     setFDescription('');
+    setFCoverUrl('');
+    setFAttachments([]);
     setFormError(null);
     setFormOpen(true);
   };
@@ -149,6 +302,7 @@ export function DonorManagementCampaigns() {
     setFCurrency(camp.currency || 'INR');
     setFGoal(String(camp.goalAmount ?? 0));
     setFTargetDonors(String(camp.targetDonors ?? 0));
+    setFTargetPeople(String(camp.targetPeople ?? 0));
     setFStartsOn(camp.startsOn ? camp.startsOn.slice(0, 10) : '');
     setFEndsOn(camp.endsOn ? camp.endsOn.slice(0, 10) : '');
     setFProjectId(camp.projectId ?? '');
@@ -160,12 +314,53 @@ export function DonorManagementCampaigns() {
     setFChannels(parsedChannels.length > 0 ? parsedChannels : ['Online']);
     setFTax80g(camp.taxBenefit80g ?? true);
     setFDescription(camp.description ?? '');
+    setFCoverUrl(camp.coverImageUrl ?? '');
+    setFAttachments(Array.isArray(camp.attachments) ? camp.attachments : []);
     setFormError(null);
     setFormOpen(true);
   };
 
+  const openProgressModal = (camp: CampaignRecord) => {
+    setProgressCampaign(camp);
+    setPManualRaised(String(camp.manualRaisedAmount ?? 0));
+    setPManualGifts(String(camp.manualGiftsCount ?? 0));
+    setPMaterialsSummary(camp.materialsRaisedSummary ?? '');
+    setPPeopleReached(String(camp.peopleReached ?? 0));
+    setPTargetPeople(String(camp.targetPeople ?? 0));
+    setPProgressNotes(camp.progressNotes ?? '');
+    setPCoverUrl(camp.coverImageUrl ?? '');
+    setPAttachments(Array.isArray(camp.attachments) ? camp.attachments : []);
+    setPError(null);
+  };
+
   const toggleChannel = (ch: string) => {
     setFChannels((prev) => (prev.includes(ch) ? prev.filter((item) => item !== ch) : [...prev, ch]));
+  };
+
+  const openCompleteModal = (camp: CampaignRecord) => {
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const startIso = camp.startsOn ? camp.startsOn.slice(0, 10) : '';
+    const existingEndIso = camp.endsOn ? camp.endsOn.slice(0, 10) : '';
+    const defaultEnd = existingEndIso || (startIso && todayIso < startIso ? startIso : todayIso);
+    setCompletingCampaign(camp);
+    setCompleteEndDate(defaultEnd);
+    setCompleteNotes('');
+    setCompleteError(null);
+  };
+
+  const handleQuickStatusChange = async (camp: CampaignRecord, nextStatus: CampaignRecord['status']) => {
+    setStatusBusyId(camp.id);
+    setError(null);
+    try {
+      const updated = await updateCampaign(camp.id, { status: nextStatus });
+      setCampaigns((cur) => cur.map((c) => (c.id === camp.id ? updated : c)));
+      if (selectedCampaign?.id === camp.id) setSelectedCampaign(updated);
+      notifyModule(`Campaign "${camp.name}" marked ${nextStatus}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to update campaign status.');
+    } finally {
+      setStatusBusyId(null);
+    }
   };
 
   const visibleCampaigns = useMemo(() => {
@@ -252,8 +447,22 @@ export function DonorManagementCampaigns() {
             const raised = Number(camp.raisedAmount ?? 0);
             const goal = Number(camp.goalAmount ?? 0);
             const pct = goal > 0 ? Math.min(100, Math.round((raised / goal) * 100)) : 0;
+            const reached = Number(camp.peopleReached ?? 0);
+            const targetPeople = Number(camp.targetPeople ?? 0);
+            const reachPct = targetPeople > 0 ? Math.min(100, Math.round((reached / targetPeople) * 100)) : 0;
+            const atts = Array.isArray(camp.attachments) ? camp.attachments : [];
+            const photoCount = atts.filter((a) => a.kind === 'image').length;
+            const docCount = atts.filter((a) => a.kind === 'document').length;
+            const coverSrc = camp.coverImageUrl || atts.find((a) => a.kind === 'image')?.url || '';
+            const materialsCombined = [camp.linkedMaterialSummary, camp.materialsRaisedSummary].filter(Boolean).join(' · ');
+
             return (
-              <div key={camp.id} className="card text-left transition hover:shadow-md">
+              <div key={camp.id} className="card text-left transition hover:shadow-md overflow-hidden">
+                {coverSrc && (
+                  <div className="h-36 w-full overflow-hidden bg-slate-100 border-b border-slate-200">
+                    <img src={coverSrc} alt={camp.name} className="h-full w-full object-cover" />
+                  </div>
+                )}
                 <div className="card-header">
                   <div>
                     <button
@@ -268,6 +477,14 @@ export function DonorManagementCampaigns() {
                       <span className="rounded bg-teal-50 px-1.5 py-0.5 font-medium text-teal-800">{camp.causeCategory || 'General Relief'}</span>
                       {camp.taxBenefit80g !== false && (
                         <span className="rounded bg-emerald-50 px-1.5 py-0.5 font-medium text-emerald-700">80G Eligible</span>
+                      )}
+                      {atts.length > 0 && (
+                        <span className="inline-flex items-center gap-1 rounded bg-slate-100 px-1.5 py-0.5 text-slate-600">
+                          <ImageIcon size={11} />
+                          {photoCount > 0 ? `${photoCount} photo${photoCount > 1 ? 's' : ''}` : ''}
+                          {photoCount > 0 && docCount > 0 ? ' · ' : ''}
+                          {docCount > 0 ? `${docCount} doc${docCount > 1 ? 's' : ''}` : ''}
+                        </span>
                       )}
                     </div>
                   </div>
@@ -292,7 +509,7 @@ export function DonorManagementCampaigns() {
                   </div>
                 </div>
                 <div className="card-body space-y-2.5">
-                  <div className="text-xs text-slate-600">{camp.description || 'No description provided.'}</div>
+                  <div className="text-xs text-slate-600 whitespace-pre-line">{camp.description || 'No description provided.'}</div>
 
                   {goal > 0 && (
                     <div className="space-y-1">
@@ -303,6 +520,37 @@ export function DonorManagementCampaigns() {
                       <div className="h-2 w-full rounded-full bg-slate-100 overflow-hidden">
                         <div className="h-full rounded-full bg-teal-600 transition-all" style={{ width: `${pct}%` }} />
                       </div>
+                    </div>
+                  )}
+
+                  {(reached > 0 || targetPeople > 0) && (
+                    <div className="space-y-1">
+                      <div className="flex justify-between text-[11px] font-medium text-slate-600">
+                        <span className="inline-flex items-center gap-1">
+                          <Users size={11} className="text-teal-700" />
+                          People Reached: <strong className="text-slate-800">{reached.toLocaleString('en-IN')}</strong>
+                          {targetPeople > 0 ? ` / ${targetPeople.toLocaleString('en-IN')}` : ''}
+                        </span>
+                        {targetPeople > 0 && <span>{reachPct}%</span>}
+                      </div>
+                      {targetPeople > 0 && (
+                        <div className="h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
+                          <div className="h-full rounded-full bg-emerald-500 transition-all" style={{ width: `${reachPct}%` }} />
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {materialsCombined && (
+                    <div className="rounded-lg bg-amber-50/70 border border-amber-200/70 px-2.5 py-1.5 text-[11px] text-amber-900 flex items-start gap-1.5">
+                      <Package size={13} className="shrink-0 mt-0.5 text-amber-700" />
+                      <span><strong>Materials Raised:</strong> {materialsCombined}</span>
+                    </div>
+                  )}
+
+                  {camp.progressNotes && (
+                    <div className="rounded-lg bg-slate-50 border border-slate-200/70 px-2.5 py-1.5 text-[11px] text-slate-600">
+                      <strong>Latest Progress:</strong> {camp.progressNotes}
                     </div>
                   )}
 
@@ -323,6 +571,70 @@ export function DonorManagementCampaigns() {
                       {camp.fundraisingChannels && <span>Channels: {camp.fundraisingChannels}</span>}
                     </div>
                   )}
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        className="btn-secondary !py-1 !px-2.5 text-xs"
+                        onClick={() => openProgressModal(camp)}
+                      >
+                        <TrendingUp size={13} /> Update Progress
+                      </button>
+                      {camp.status !== 'Completed' ? (
+                        <>
+                          <button
+                            type="button"
+                            className="btn-primary !py-1 !px-2.5 text-xs"
+                            disabled={statusBusyId === camp.id}
+                            onClick={() => openCompleteModal(camp)}
+                          >
+                            <CheckCircle2 size={13} /> End Campaign
+                          </button>
+                          {camp.status === 'Active' ? (
+                            <button
+                              type="button"
+                              className="btn-secondary !py-1 !px-2.5 text-xs"
+                              disabled={statusBusyId === camp.id}
+                              onClick={() => void handleQuickStatusChange(camp, 'Paused')}
+                            >
+                              <PauseCircle size={13} /> Pause
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              className="btn-secondary !py-1 !px-2.5 text-xs"
+                              disabled={statusBusyId === camp.id}
+                              onClick={() => void handleQuickStatusChange(camp, 'Active')}
+                            >
+                              <PlayCircle size={13} /> {camp.status === 'Upcoming' ? 'Launch' : 'Resume'}
+                            </button>
+                          )}
+                        </>
+                      ) : (
+                        <>
+                          <span className="inline-flex items-center gap-1 rounded-full bg-teal-50 px-2.5 py-1 text-[11px] font-semibold text-teal-800">
+                            <CheckCircle2 size={12} /> Completed {camp.endsOn ? `on ${formatDateShort(camp.endsOn)}` : ''}
+                          </span>
+                          <button
+                            type="button"
+                            className="btn-secondary !py-1 !px-2.5 text-xs"
+                            disabled={statusBusyId === camp.id}
+                            onClick={() => void handleQuickStatusChange(camp, 'Active')}
+                          >
+                            <RotateCcw size={12} /> Reopen
+                          </button>
+                        </>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      className="text-xs font-medium text-teal-700 hover:underline"
+                      onClick={() => setSelectedCampaign(camp)}
+                    >
+                      View Details
+                    </button>
+                  </div>
                 </div>
               </div>
             );
@@ -338,6 +650,15 @@ export function DonorManagementCampaigns() {
       {selectedCampaign && (
         <Dialog title={selectedCampaign.name} onClose={() => setSelectedCampaign(null)}>
           <div className="space-y-3 text-sm">
+            {(selectedCampaign.coverImageUrl || selectedCampaign.attachments?.some((a) => a.kind === 'image')) && (
+              <div className="h-44 w-full overflow-hidden rounded-xl border border-slate-200 bg-slate-100">
+                <img
+                  src={selectedCampaign.coverImageUrl || selectedCampaign.attachments?.find((a) => a.kind === 'image')?.url}
+                  alt={selectedCampaign.name}
+                  className="h-full w-full object-cover"
+                />
+              </div>
+            )}
             <div className="grid grid-cols-2 gap-3 rounded-xl bg-slate-50 p-3 text-xs text-slate-600">
               <div>
                 Code: <span className="font-mono font-semibold text-slate-800">{selectedCampaign.campaignCode ?? '—'}</span>
@@ -358,17 +679,29 @@ export function DonorManagementCampaigns() {
                 </span>
               </div>
               <div>
-                Raised:{' '}
+                Total Raised:{' '}
                 <span className="font-bold text-teal-700">
                   {formatMoney(selectedCampaign.raisedAmount ?? 0, selectedCampaign.currency)} ({selectedCampaign.donationsCount ?? 0} gifts)
                 </span>
               </div>
               <div>
-                Target Donors: <span className="font-semibold text-slate-800">{selectedCampaign.targetDonors || '—'}</span>
+                People Reached:{' '}
+                <span className="font-semibold text-slate-800">
+                  {(selectedCampaign.peopleReached ?? 0).toLocaleString('en-IN')}
+                  {selectedCampaign.targetPeople ? ` / ${selectedCampaign.targetPeople.toLocaleString('en-IN')}` : ''}
+                </span>
               </div>
               <div>
                 Period: {formatDateShort(selectedCampaign.startsOn)} – {formatDateShort(selectedCampaign.endsOn)}
               </div>
+              {(selectedCampaign.materialsRaisedSummary || selectedCampaign.linkedMaterialSummary) && (
+                <div className="col-span-2">
+                  Materials Raised:{' '}
+                  <span className="font-semibold text-slate-800">
+                    {[selectedCampaign.linkedMaterialSummary, selectedCampaign.materialsRaisedSummary].filter(Boolean).join(' · ')}
+                  </span>
+                </div>
+              )}
               {selectedCampaign.projectName && (
                 <div className="col-span-2">
                   Linked Project: <span className="font-semibold text-slate-800">{selectedCampaign.projectName}</span>
@@ -385,11 +718,72 @@ export function DonorManagementCampaigns() {
                 </div>
               )}
             </div>
-            <p className="text-xs text-slate-600">{selectedCampaign.description || 'No campaign description.'}</p>
-            <div className="flex gap-2">
+            <p className="text-xs text-slate-600 whitespace-pre-line">{selectedCampaign.description || 'No campaign description.'}</p>
+            {selectedCampaign.progressNotes && (
+              <div className="rounded-lg bg-teal-50/70 border border-teal-200/70 px-3 py-2 text-xs text-teal-900">
+                <strong>Progress Update:</strong> {selectedCampaign.progressNotes}
+              </div>
+            )}
+            {Array.isArray(selectedCampaign.attachments) && selectedCampaign.attachments.length > 0 && (
+              <div className="space-y-1.5">
+                <div className="text-xs font-bold text-slate-700">Campaign Photos &amp; Documents ({selectedCampaign.attachments.length})</div>
+                <div className="grid grid-cols-2 gap-2">
+                  {selectedCampaign.attachments.map((att) => (
+                    <a
+                      key={att.id}
+                      href={att.url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white p-2 text-xs hover:border-teal-400"
+                    >
+                      {att.kind === 'image' ? (
+                        <img src={att.url} alt={att.name} className="h-9 w-9 rounded object-cover shrink-0" />
+                      ) : (
+                        <FileText size={16} className="text-slate-500 shrink-0" />
+                      )}
+                      <span className="truncate font-medium text-slate-700">{att.name}</span>
+                    </a>
+                  ))}
+                </div>
+              </div>
+            )}
+            <div className="flex flex-wrap gap-2">
               <button
                 type="button"
-                className="btn-primary flex-1 justify-center"
+                className="btn-secondary flex-1 justify-center"
+                onClick={() => {
+                  const target = selectedCampaign;
+                  setSelectedCampaign(null);
+                  openProgressModal(target);
+                }}
+              >
+                <TrendingUp size={14} /> Update Progress
+              </button>
+              {selectedCampaign.status !== 'Completed' ? (
+                <button
+                  type="button"
+                  className="btn-primary flex-1 justify-center"
+                  onClick={() => {
+                    const target = selectedCampaign;
+                    setSelectedCampaign(null);
+                    openCompleteModal(target);
+                  }}
+                >
+                  <CheckCircle2 size={14} /> End &amp; Complete
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn-secondary flex-1 justify-center"
+                  disabled={statusBusyId === selectedCampaign.id}
+                  onClick={() => void handleQuickStatusChange(selectedCampaign, 'Active')}
+                >
+                  <RotateCcw size={14} /> Reopen Campaign
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn-secondary flex-1 justify-center"
                 onClick={() => {
                   const target = selectedCampaign;
                   setSelectedCampaign(null);
@@ -456,6 +850,11 @@ export function DonorManagementCampaigns() {
                 setFormError('Target Donors must be a whole number (0 or more).');
                 return;
               }
+              const parsedTargetPeople = fTargetPeople.trim() === '' ? 0 : Number(fTargetPeople);
+              if (!Number.isInteger(parsedTargetPeople) || parsedTargetPeople < 0) {
+                setFormError('Target People Reached must be a whole number (0 or more).');
+                return;
+              }
               if (fStartsOn && fEndsOn && fEndsOn < fStartsOn) {
                 setFormError('End Date cannot be earlier than Start Date.');
                 return;
@@ -469,6 +868,7 @@ export function DonorManagementCampaigns() {
                 currency: fCurrency,
                 goalAmount: parsedGoal,
                 targetDonors: parsedTargetDonors,
+                targetPeople: parsedTargetPeople,
                 startsOn: fStartsOn || null,
                 endsOn: fEndsOn || null,
                 projectId: fProjectId || null,
@@ -476,6 +876,8 @@ export function DonorManagementCampaigns() {
                 fundraisingChannels: fChannels.join(', '),
                 taxBenefit80g: fTax80g,
                 description: fDescription.trim(),
+                coverImageUrl: fCoverUrl,
+                attachments: fAttachments,
               };
 
               setSaving(true);
@@ -549,7 +951,7 @@ export function DonorManagementCampaigns() {
               </label>
             </div>
 
-            <div className="grid grid-cols-3 gap-3">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               <label className="form-label">
                 Currency
                 <select className="form-input mt-1" value={fCurrency} onChange={(e) => setFCurrency(e.target.value)}>
@@ -581,6 +983,18 @@ export function DonorManagementCampaigns() {
                   placeholder="e.g. 100"
                   value={fTargetDonors}
                   onChange={(e) => setFTargetDonors(e.target.value)}
+                />
+              </label>
+              <label className="form-label">
+                Target People
+                <input
+                  type="number"
+                  min="0"
+                  step="1"
+                  className="form-input mt-1"
+                  placeholder="e.g. 500"
+                  value={fTargetPeople}
+                  onChange={(e) => setFTargetPeople(e.target.value)}
                 />
               </label>
             </div>
@@ -688,12 +1102,274 @@ export function DonorManagementCampaigns() {
               />
             </label>
 
+            <CampaignMediaPicker
+              attachments={fAttachments}
+              coverImageUrl={fCoverUrl}
+              onChangeAttachments={setFAttachments}
+              onChangeCover={setFCoverUrl}
+              onError={setFormError}
+            />
+
             <div className="flex justify-end gap-2 pt-1">
               <button type="button" className="btn-secondary text-sm" onClick={() => setFormOpen(false)}>
                 Cancel
               </button>
               <button type="submit" className="btn-primary text-sm" disabled={saving}>
                 <Plus size={15} /> {saving ? 'Saving…' : editingCampaign ? 'Update Campaign' : 'Save Campaign'}
+              </button>
+            </div>
+          </form>
+        </Dialog>
+      )}
+
+      {progressCampaign && (
+        <Dialog
+          title={`Update Progress & Media — ${progressCampaign.name}`}
+          onClose={() => setProgressCampaign(null)}
+        >
+          <form
+            className="space-y-3"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setPError(null);
+              const mRaised = pManualRaised.trim() === '' ? 0 : Number(pManualRaised);
+              const mGifts = pManualGifts.trim() === '' ? 0 : Number(pManualGifts);
+              const reached = pPeopleReached.trim() === '' ? 0 : Number(pPeopleReached);
+              const tPeople = pTargetPeople.trim() === '' ? 0 : Number(pTargetPeople);
+
+              if (Number.isNaN(mRaised) || mRaised < 0) {
+                setPError('Offline / Manual Funds Raised must be 0 or greater.');
+                return;
+              }
+              if (!Number.isInteger(mGifts) || mGifts < 0) {
+                setPError('Field / Manual Gifts Count must be a whole number (0 or more).');
+                return;
+              }
+              if (!Number.isInteger(reached) || reached < 0 || !Number.isInteger(tPeople) || tPeople < 0) {
+                setPError('People Reached and Target People must be whole numbers (0 or more).');
+                return;
+              }
+
+              setSaving(true);
+              try {
+                const updated = await updateCampaignProgress(progressCampaign.id, {
+                  manualRaisedAmount: mRaised,
+                  manualGiftsCount: mGifts,
+                  materialsRaisedSummary: pMaterialsSummary.trim(),
+                  peopleReached: reached,
+                  targetPeople: tPeople,
+                  progressNotes: pProgressNotes.trim(),
+                  coverImageUrl: pCoverUrl,
+                  attachments: pAttachments,
+                });
+                setCampaigns((cur) => cur.map((c) => (c.id === progressCampaign.id ? updated : c)));
+                setProgressCampaign(null);
+                notifyModule(`Updated progress for "${updated.name}"`);
+              } catch (err) {
+                setPError(err instanceof Error ? err.message : 'Unable to update campaign progress.');
+              } finally {
+                setSaving(false);
+              }
+            }}
+          >
+            <div className="rounded-xl bg-teal-50/70 border border-teal-200/70 p-3 text-xs space-y-1 text-slate-700">
+              <div className="font-semibold text-teal-900">Automatic Linked Donations + Manual Field Progress</div>
+              <div className="flex flex-wrap justify-between gap-2">
+                <span>
+                  From Linked Contributions: <strong>{formatMoney(progressCampaign.linkedRaisedAmount ?? 0, progressCampaign.currency)}</strong> ({progressCampaign.linkedGiftsCount ?? 0} gifts)
+                </span>
+                <span>
+                  Combined Total:{' '}
+                  <strong className="text-teal-800">
+                    {formatMoney(
+                      (progressCampaign.linkedRaisedAmount ?? 0) + (Number(pManualRaised) || 0),
+                      progressCampaign.currency,
+                    )}{' '}
+                    ({(progressCampaign.linkedGiftsCount ?? 0) + (Number(pManualGifts) || 0)} gifts)
+                  </strong>
+                </span>
+              </div>
+              {progressCampaign.linkedMaterialSummary && (
+                <div className="text-[11px] text-slate-600">
+                  Linked Material Donations: <strong>{progressCampaign.linkedMaterialSummary}</strong>
+                </div>
+              )}
+            </div>
+
+            {pError && (
+              <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700 flex items-center gap-2">
+                <AlertCircle size={14} className="shrink-0" />
+                <span>{pError}</span>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label className="form-label">
+                Offline / Manual Funds Raised ({progressCampaign.currency})
+                <input
+                  type="number"
+                  min="0"
+                  step="any"
+                  className="form-input mt-1"
+                  value={pManualRaised}
+                  onChange={(e) => setPManualRaised(e.target.value)}
+                />
+              </label>
+              <label className="form-label">
+                Offline / Manual Gifts Count
+                <input
+                  type="number"
+                  min="0"
+                  step="1"
+                  className="form-input mt-1"
+                  value={pManualGifts}
+                  onChange={(e) => setPManualGifts(e.target.value)}
+                />
+              </label>
+            </div>
+
+            <label className="form-label">
+              Materials / In-Kind Items Raised (Field / Offline)
+              <input
+                className="form-input mt-1"
+                placeholder="e.g. 150 Blankets, 45 Food Kits, 80 Winter Jackets"
+                value={pMaterialsSummary}
+                onChange={(e) => setPMaterialsSummary(e.target.value)}
+              />
+            </label>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label className="form-label">
+                People Reached Till Now *
+                <input
+                  required
+                  type="number"
+                  min="0"
+                  step="1"
+                  className="form-input mt-1"
+                  value={pPeopleReached}
+                  onChange={(e) => setPPeopleReached(e.target.value)}
+                />
+              </label>
+              <label className="form-label">
+                Target People
+                <input
+                  type="number"
+                  min="0"
+                  step="1"
+                  className="form-input mt-1"
+                  value={pTargetPeople}
+                  onChange={(e) => setPTargetPeople(e.target.value)}
+                />
+              </label>
+            </div>
+
+            <label className="form-label">
+              Field Progress Update Note
+              <textarea
+                className="form-input mt-1"
+                rows={2}
+                placeholder="e.g. Reached 320 residents across 4 shelter camps this week."
+                value={pProgressNotes}
+                onChange={(e) => setPProgressNotes(e.target.value)}
+              />
+            </label>
+
+            <CampaignMediaPicker
+              attachments={pAttachments}
+              coverImageUrl={pCoverUrl}
+              onChangeAttachments={setPAttachments}
+              onChangeCover={setPCoverUrl}
+              onError={setPError}
+            />
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button type="button" className="btn-secondary text-sm" onClick={() => setProgressCampaign(null)}>
+                Cancel
+              </button>
+              <button type="submit" className="btn-primary text-sm" disabled={saving}>
+                <TrendingUp size={15} /> {saving ? 'Saving…' : 'Save Progress & Media'}
+              </button>
+            </div>
+          </form>
+        </Dialog>
+      )}
+
+      {completingCampaign && (
+        <Dialog title={`End & Complete Campaign — ${completingCampaign.name}`} onClose={() => setCompletingCampaign(null)}>
+          <form
+            className="space-y-3"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setCompleteError(null);
+              const startIso = completingCampaign.startsOn ? completingCampaign.startsOn.slice(0, 10) : '';
+              if (startIso && completeEndDate && completeEndDate < startIso) {
+                setCompleteError('Completion Date cannot be earlier than the campaign Start Date.');
+                return;
+              }
+              setSaving(true);
+              try {
+                const updated = await completeCampaign(completingCampaign.id, {
+                  endsOn: completeEndDate || null,
+                  completionNotes: completeNotes.trim(),
+                });
+                setCampaigns((cur) => cur.map((c) => (c.id === completingCampaign.id ? updated : c)));
+                setCompletingCampaign(null);
+                notifyModule(`Campaign "${updated.name}" completed and closed`);
+              } catch (err) {
+                setCompleteError(err instanceof Error ? err.message : 'Unable to complete campaign.');
+              } finally {
+                setSaving(false);
+              }
+            }}
+          >
+            <div className="rounded-xl bg-teal-50/70 border border-teal-200/70 p-3 text-xs space-y-1 text-slate-700">
+              <div className="font-semibold text-teal-900">Final Campaign Outcome</div>
+              <div className="flex justify-between">
+                <span>Goal: <strong>{formatMoney(completingCampaign.goalAmount, completingCampaign.currency)}</strong></span>
+                <span>Raised: <strong className="text-teal-800">{formatMoney(completingCampaign.raisedAmount ?? 0, completingCampaign.currency)} ({completingCampaign.donationsCount ?? 0} gifts)</strong></span>
+              </div>
+              {completingCampaign.startsOn && (
+                <div className="text-[11px] text-slate-500">Started On: {formatDateShort(completingCampaign.startsOn)}</div>
+              )}
+            </div>
+
+            {completeError && (
+              <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700 flex items-center gap-2">
+                <AlertCircle size={14} className="shrink-0" />
+                <span>{completeError}</span>
+              </div>
+            )}
+
+            <label className="form-label">
+              Completion / End Date
+              <input
+                required
+                type="date"
+                min={completingCampaign.startsOn ? completingCampaign.startsOn.slice(0, 10) : undefined}
+                className="form-input mt-1"
+                value={completeEndDate}
+                onChange={(e) => setCompleteEndDate(e.target.value)}
+              />
+            </label>
+
+            <label className="form-label">
+              Closure &amp; Impact Summary Note (Optional)
+              <textarea
+                className="form-input mt-1"
+                rows={3}
+                placeholder="e.g. Target achieved; distributed 500 relief kits and shared impact report with donors."
+                value={completeNotes}
+                onChange={(e) => setCompleteNotes(e.target.value)}
+              />
+            </label>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button type="button" className="btn-secondary text-sm" onClick={() => setCompletingCampaign(null)}>
+                Cancel
+              </button>
+              <button type="submit" className="btn-primary text-sm" disabled={saving}>
+                <CheckCircle2 size={15} /> {saving ? 'Completing…' : 'Confirm & End Campaign'}
               </button>
             </div>
           </form>

@@ -220,6 +220,15 @@ export interface GovernmentGrantRecord {
   updatedAt: string;
 }
 
+export interface CampaignAttachment {
+  id: string;
+  name: string;
+  url: string;
+  kind: 'image' | 'document';
+  size: number;
+  uploadedAt: string;
+}
+
 export interface CampaignRecord {
   id: string;
   campaignCode: string | null;
@@ -233,6 +242,18 @@ export interface CampaignRecord {
   projectId: string | null;
   projectName?: string;
   goalAmount: number;
+  manualRaisedAmount?: number;
+  manualGiftsCount?: number;
+  linkedRaisedAmount?: number;
+  linkedGiftsCount?: number;
+  linkedMaterialDonationsCount?: number;
+  linkedMaterialSummary?: string;
+  materialsRaisedSummary?: string;
+  targetPeople?: number;
+  peopleReached?: number;
+  coverImageUrl?: string;
+  attachments?: CampaignAttachment[];
+  progressNotes?: string;
   raisedAmount?: number;
   donationsCount?: number;
   currency: string;
@@ -485,6 +506,42 @@ export const listCampaigns = (params: Record<string, string | number | undefined
   apiList<CampaignRecord>('campaigns', { limit: 200, ...params });
 export const createCampaign = (body: Record<string, unknown>) => apiCreate<CampaignRecord>('campaigns', body);
 export const updateCampaign = (id: string, body: Record<string, unknown>) => apiUpdate<CampaignRecord>('campaigns', id, body);
+export const completeCampaign = (id: string, body: { endsOn?: string | null; completionNotes?: string } = {}) =>
+  apiRequest<CampaignRecord>(`/campaigns/${encodeURIComponent(id)}/complete`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+export const updateCampaignProgress = (
+  id: string,
+  body: {
+    manualRaisedAmount?: number;
+    manualGiftsCount?: number;
+    materialsRaisedSummary?: string;
+    targetPeople?: number;
+    peopleReached?: number;
+    coverImageUrl?: string;
+    attachments?: CampaignAttachment[];
+    progressNotes?: string;
+  },
+) =>
+  apiRequest<CampaignRecord>(`/campaigns/${encodeURIComponent(id)}/progress`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+export async function uploadCampaignAttachment(file: File): Promise<CampaignAttachment> {
+  const formData = new FormData();
+  formData.append('file', file);
+  const response = await fetch('/api/campaigns/attachments', {
+    method: 'POST',
+    credentials: 'include',
+    body: formData,
+  });
+  if (!response.ok) {
+    const errPayload = (await response.json().catch(() => ({}))) as { detail?: string; message?: string };
+    throw new Error(errPayload.detail || errPayload.message || `Upload failed (${response.status}).`);
+  }
+  return (await response.json()) as CampaignAttachment;
+}
 export const deleteCampaign = (id: string) => apiDelete('campaigns', id);
 
 export const listDonorInteractions = (params: Record<string, string | number | undefined> = {}) =>

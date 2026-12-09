@@ -32,6 +32,7 @@ import {
   deleteNgoGrant,
   getContribution,
   getMaterialCatalog,
+  listCampaigns,
   listContributions,
   listDonorEmails,
   listDonorWhatsappLogs,
@@ -47,6 +48,7 @@ import {
   updateGovernmentGrant,
   updateInternationalCsr,
   updateNgoGrant,
+  type CampaignRecord,
   type ContributionRecord,
   type ContributionStatus,
   type DeliveryMode,
@@ -210,6 +212,7 @@ export function DonorManagementContributions() {
   const [govGrants, setGovGrants] = useState<GovernmentGrantRecord[]>([]);
   const [emailLogs, setEmailLogs] = useState<DonorEmailLogRecord[]>([]);
   const [whatsappLogs, setWhatsappLogs] = useState<DonorWhatsappLogRecord[]>([]);
+  const [campaigns, setCampaigns] = useState<CampaignRecord[]>([]);
   const [catalog, setCatalog] = useState<MaterialCatalogResponse>(FALLBACK_CATALOG);
 
   const [search, setSearch] = useState('');
@@ -234,6 +237,7 @@ export function DonorManagementContributions() {
   const [contribDeliveryMode, setContribDeliveryMode] = useState<DeliveryMode>('Drop-off');
   const [contribPickupAddress, setContribPickupAddress] = useState('');
   const [materialRows, setMaterialRows] = useState<MaterialDonationItem[]>([EMPTY_MATERIAL_ROW()]);
+  const [contribCampaignId, setContribCampaignId] = useState('');
   const [selectedStreamGroup, setSelectedStreamGroup] = useState('Public & Small');
   const [viewContrib, setViewContrib] = useState<ContributionRecord | null>(null);
 
@@ -284,6 +288,7 @@ export function DonorManagementContributions() {
         listDonorEmails(),
         listDonorWhatsappLogs(),
         getMaterialCatalog(),
+        listCampaigns(),
       ]);
 
       const failures: string[] = [];
@@ -301,6 +306,7 @@ export function DonorManagementContributions() {
       if (results[7].status === 'fulfilled') setWhatsappLogs(results[7].value.items);
       if (results[8].status === 'fulfilled') setCatalog(results[8].value);
       else setCatalog(FALLBACK_CATALOG);
+      if (results[9].status === 'fulfilled') setCampaigns(results[9].value.items);
 
       if (failures.length > 0) {
         setError(failures.join(' · '));
@@ -505,6 +511,7 @@ export function DonorManagementContributions() {
     setContribDeliveryMode('Drop-off');
     setContribPickupAddress('');
     setMaterialRows([EMPTY_MATERIAL_ROW()]);
+    setContribCampaignId('');
     setSelectedStreamGroup('Public & Small');
     setShowContribModal({ mode: 'create' });
   };
@@ -521,6 +528,7 @@ export function DonorManagementContributions() {
     setContribDeliveryMode(c.deliveryMode || 'Not Applicable');
     setContribPickupAddress(c.pickupAddress || '');
     setMaterialRows(c.materialItems && c.materialItems.length > 0 ? c.materialItems : [EMPTY_MATERIAL_ROW()]);
+    setContribCampaignId(c.campaignId || '');
     setSelectedStreamGroup(c.streamGroup || 'Public & Small');
     setShowContribModal({ mode: 'edit', item: c });
   };
@@ -1634,6 +1642,7 @@ export function DonorManagementContributions() {
                         ? contribPickupAddress.trim()
                         : '',
                     notes,
+                    campaignId: contribCampaignId || null,
                     materialItems: contribDonationType === 'Material' ? materialRows : [],
                   };
                   const created = await createContribution(payload);
@@ -1665,6 +1674,7 @@ export function DonorManagementContributions() {
                     receiptNumber,
                     deliveryMode: contribDonationType === 'Material' ? contribDeliveryMode : 'Not Applicable',
                     pickupAddress: contribDeliveryMode === 'Pickup' ? contribPickupAddress.trim() : '',
+                    campaignId: contribCampaignId || null,
                     notes,
                   });
                   setContributions((cur) => cur.map((x) => (x.id === updated.id ? updated : x)));
@@ -2207,6 +2217,24 @@ export function DonorManagementContributions() {
                   />
                 </label>
               </div>
+            )}
+
+            {campaigns.length > 0 && (
+              <label className="form-label">
+                Link to Fundraising Campaign (Optional)
+                <select
+                  className="form-input mt-1"
+                  value={contribCampaignId}
+                  onChange={(e) => setContribCampaignId(e.target.value)}
+                >
+                  <option value="">-- General NGO Donation (Not linked to a campaign) --</option>
+                  {campaigns.map((camp) => (
+                    <option key={camp.id} value={camp.id}>
+                      {camp.name} ({camp.status}{camp.campaignCode ? ` · ${camp.campaignCode}` : ''})
+                    </option>
+                  ))}
+                </select>
+              </label>
             )}
 
             <label className="form-label">

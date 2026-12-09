@@ -10,10 +10,12 @@ import uuid
 from calendar import month_name
 from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
+from pathlib import Path
 from threading import RLock
 from typing import Any
 
-from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Request, Response, status
+from fastapi import APIRouter, BackgroundTasks, File, HTTPException, Query, Request, Response, UploadFile, status
+from fastapi.responses import FileResponse
 from pydantic import ValidationError as PydanticValidationError
 from sqlalchemy import MetaData, Table, and_, delete, exists, func, insert, or_, select, update
 from sqlalchemy.exc import DataError, IntegrityError, NoSuchTableError, StatementError
@@ -1530,11 +1532,13 @@ def donor_management_dashboard(user: CurrentUser, db: DbSession):
                 "goalAmount": float(c.get("goal_amount") or 0),
                 "currency": c.get("currency") or "INR",
                 "raisedAmount": float(
-                    sum(
+                    Decimal(str(c.get("manual_raised_amount") or 0))
+                    + sum(
                         (
                             Decimal(str(x.get("amount") or 0))
                             for x in received_contribs
                             if str(x.get("campaign_id") or "") == str(c["id"])
+                            and (x.get("donation_type") or "Monetary") != "Material"
                         ),
                         Decimal(0),
                     )
@@ -1621,6 +1625,42 @@ def donor_management_reports(user: CurrentUser, db: DbSession):
 
 CAMPAIGN_STATUSES = {"Upcoming", "Active", "Completed", "Paused"}
 _CAMPAIGN_STATUS_MAP = {s.lower(): s for s in CAMPAIGN_STATUSES}
+CAMPAIGN_UPLOAD_DIR = Path(__file__).resolve().parent.parent.parent / "uploads" / "campaigns"
+CAMPAIGN_UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+CAMPAIGN_MAX_FILE_SIZE = 10 * 1024 * 1024  # 10 MB
+_CAMPAIGN_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".jpe", ".jfif", ".webp", ".gif", ".bmp"}
+
+
+def _is_campaign_text_file(content: bytes) -> bool:
+    if not content:
+        return False
+    encoding = "utf-16" if content.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"
+    try:
+        content.decode(encoding)
+        return True
+    except UnicodeDecodeError:
+        return False
+
+
+_CAMPAIGN_FILE_SIGNATURES = {
+    ".pdf": lambda c: c.startswith(b"%PDF-"),
+    ".png": lambda c: c.startswith(b"\x89PNG\r\n\x1a\n"),
+    ".jpg": lambda c: c.startswith(b"\xff\xd8\xff"),
+    ".jpeg": lambda c: c.startswith(b"\xff\xd8\xff"),
+    ".jpe": lambda c: c.startswith(b"\xff\xd8\xff"),
+    ".jfif": lambda c: c.startswith(b"\xff\xd8\xff"),
+    ".webp": lambda c: len(c) >= 12 and c[:4] == b"RIFF" and c[8:12] == b"WEBP",
+    ".gif": lambda c: c.startswith((b"GIF87a", b"GIF89a")),
+    ".bmp": lambda c: c.startswith(b"BM"),
+    ".doc": lambda c: c.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"),
+    ".xls": lambda c: c.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"),
+    ".ppt": lambda c: c.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"),
+    ".docx": lambda c: c.startswith(b"PK\x03\x04"),
+    ".xlsx": lambda c: c.startswith(b"PK\x03\x04"),
+    ".pptx": lambda c: c.startswith(b"PK\x03\x04"),
+    ".txt": _is_campaign_text_file,
+    ".csv": _is_campaign_text_file,
+}
 
 
 def _generate_campaign_code(db, campaigns_tbl: Table) -> str:
@@ -1637,9 +1677,19 @@ def _generate_campaign_code(db, campaigns_tbl: Table) -> str:
     return f"{prefix}-{secrets.token_hex(3).upper()}"
 
 
+def _load_campaign_context(db) -> tuple[list[dict[str, Any]], dict[str, list[dict[str, Any]]], dict[str, str]]:
+    contrib_rows = _safe_rows(db, "contributions")
+    items_by_contrib: dict[str, list[dict[str, Any]]] = {}
+    for item in _safe_rows(db, "material_donation_items"):
+        items_by_contrib.setdefault(str(item.get("contribution_id") or ""), []).append(item)
+    project_map = {str(p["id"]): str(p.get("name") or "") for p in _safe_rows(db, "projects")}
+    return contrib_rows, items_by_contrib, project_map
+
+
 def _enrich_campaign_row(
     row: dict[str, Any],
     contrib_rows: list[dict[str, Any]],
+    items_by_contrib: dict[str, list[dict[str, Any]]],
     project_map: dict[str, str],
 ) -> dict[str, Any]:
     serialized = _serialize(row)
@@ -1648,20 +1698,76 @@ def _enrich_campaign_row(
         c for c in contrib_rows
         if str(c.get("campaign_id") or "") == cid and c.get("status") == "Received"
     ]
-    raised = sum(
-        (Decimal(str(c.get("amount") or 0)) for c in matched_contribs),
+    linked_raised = sum(
+        (
+            Decimal(str(c.get("amount") or 0))
+            for c in matched_contribs
+            if (c.get("donation_type") or "Monetary") != "Material"
+        ),
         Decimal(0),
     )
+    linked_materials = [c for c in matched_contribs if c.get("donation_type") == "Material"]
+    mat_parts: list[str] = []
+    for mc in linked_materials:
+        for it in items_by_contrib.get(str(mc["id"]), []):
+            label = str(it.get("item_detail") or it.get("subcategory") or it.get("category") or "Item")
+            qty = it.get("quantity") or 0
+            unit = str(it.get("unit") or "pieces")
+            mat_parts.append(f"{qty} {unit} {label}")
+
+    manual_raised = Decimal(str(serialized.get("manualRaisedAmount") or 0))
+    manual_gifts = int(serialized.get("manualGiftsCount") or 0)
     proj_id = serialized.get("projectId")
+
     serialized.setdefault("causeCategory", "General Relief")
     serialized.setdefault("campaignLead", "")
     serialized.setdefault("targetDonors", 0)
     serialized.setdefault("taxBenefit80g", True)
     serialized.setdefault("fundraisingChannels", "Online, CSR, Direct")
-    serialized["raisedAmount"] = float(raised)
-    serialized["donationsCount"] = len(matched_contribs)
+    serialized.setdefault("manualRaisedAmount", float(manual_raised))
+    serialized.setdefault("manualGiftsCount", manual_gifts)
+    serialized.setdefault("materialsRaisedSummary", "")
+    serialized.setdefault("targetPeople", 0)
+    serialized.setdefault("peopleReached", 0)
+    serialized.setdefault("coverImageUrl", "")
+    if not isinstance(serialized.get("attachments"), list):
+        serialized["attachments"] = []
+    serialized.setdefault("progressNotes", "")
+
+    serialized["linkedRaisedAmount"] = float(linked_raised)
+    serialized["linkedGiftsCount"] = len(matched_contribs)
+    serialized["linkedMaterialDonationsCount"] = len(linked_materials)
+    serialized["linkedMaterialSummary"] = ", ".join(mat_parts[:6])
+    serialized["raisedAmount"] = float(linked_raised + manual_raised)
+    serialized["donationsCount"] = len(matched_contribs) + manual_gifts
     serialized["projectName"] = project_map.get(str(proj_id), "") if proj_id else ""
     return serialized
+
+
+def _sanitize_campaign_attachments(raw_val: Any) -> list[dict[str, Any]]:
+    if raw_val in (None, ""):
+        return []
+    if not isinstance(raw_val, list):
+        raise HTTPException(status_code=422, detail="Attachments must be a list of uploaded files.")
+    cleaned: list[dict[str, Any]] = []
+    for entry in raw_val[:25]:
+        if not isinstance(entry, dict):
+            continue
+        url = str(entry.get("url") or "").strip()
+        name = str(entry.get("name") or "file").strip()[:200]
+        if not url:
+            continue
+        cleaned.append(
+            {
+                "id": str(entry.get("id") or uuid.uuid4()),
+                "name": name,
+                "url": url[:500],
+                "kind": "image" if str(entry.get("kind") or "").lower() == "image" else "document",
+                "size": int(entry.get("size") or 0),
+                "uploadedAt": str(entry.get("uploadedAt") or datetime.now(timezone.utc).isoformat()),
+            }
+        )
+    return cleaned
 
 
 def _prepare_campaign_values(
@@ -1685,6 +1791,14 @@ def _prepare_campaign_values(
         "fundraising_channels",
         "project_id",
         "goal_amount",
+        "manual_raised_amount",
+        "manual_gifts_count",
+        "materials_raised_summary",
+        "target_people",
+        "people_reached",
+        "cover_image_url",
+        "attachments",
+        "progress_notes",
         "currency",
         "starts_on",
         "ends_on",
@@ -1731,23 +1845,25 @@ def _prepare_campaign_values(
                     detail="Status must be one of: Active, Upcoming, Completed, or Paused.",
                 )
             values[col_name] = normalized
-        elif col_name == "goal_amount":
+        elif col_name in {"goal_amount", "manual_raised_amount"}:
+            label = "Goal amount" if col_name == "goal_amount" else "Manual raised amount"
             try:
                 dec = Decimal(str(0 if raw_val in (None, "") else raw_val))
             except (InvalidOperation, ValueError, TypeError) as exc:
-                raise HTTPException(status_code=422, detail="Goal amount must be a valid number.") from exc
+                raise HTTPException(status_code=422, detail=f"{label} must be a valid number.") from exc
             if not dec.is_finite() or dec < 0:
-                raise HTTPException(status_code=422, detail="Goal amount cannot be negative.")
+                raise HTTPException(status_code=422, detail=f"{label} cannot be negative.")
             values[col_name] = dec
-        elif col_name == "target_donors":
+        elif col_name in {"target_donors", "manual_gifts_count", "target_people", "people_reached"}:
+            label = _camel_case(col_name)
             if isinstance(raw_val, bool):
-                raise HTTPException(status_code=422, detail="Target donors must be a whole number.")
+                raise HTTPException(status_code=422, detail=f"{label} must be a whole number.")
             try:
                 count = int(0 if raw_val in (None, "") else raw_val)
             except (ValueError, TypeError) as exc:
-                raise HTTPException(status_code=422, detail="Target donors must be a whole number.") from exc
+                raise HTTPException(status_code=422, detail=f"{label} must be a whole number.") from exc
             if count < 0:
-                raise HTTPException(status_code=422, detail="Target donors cannot be negative.")
+                raise HTTPException(status_code=422, detail=f"{label} cannot be negative.")
             values[col_name] = count
         elif col_name == "tax_benefit_80g":
             if isinstance(raw_val, bool):
@@ -1756,6 +1872,8 @@ def _prepare_campaign_values(
                 values[col_name] = raw_val.strip().lower() in {"true", "1", "yes", "on"}
             else:
                 values[col_name] = bool(raw_val)
+        elif col_name == "attachments":
+            values[col_name] = _sanitize_campaign_attachments(raw_val)
         elif col_name == "campaign_code":
             code = str(raw_val or "").strip()
             values[col_name] = code or None
@@ -1783,6 +1901,51 @@ def _prepare_campaign_values(
     return values
 
 
+@router.post("/campaigns/attachments")
+async def upload_campaign_attachment(
+    user: CurrentUser,
+    file: UploadFile = File(...),
+):
+    _require_role(user, DONOR_WRITE_ROLES)
+    ext = Path(file.filename or "").suffix.lower()
+    if ext not in _CAMPAIGN_FILE_SIGNATURES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Unsupported file type '{ext}'. Allowed: {', '.join(sorted(_CAMPAIGN_FILE_SIGNATURES))}",
+        )
+    content = await file.read(CAMPAIGN_MAX_FILE_SIZE + 1)
+    if len(content) > CAMPAIGN_MAX_FILE_SIZE:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="File size exceeds maximum limit of 10MB.")
+    if not _CAMPAIGN_FILE_SIGNATURES[ext](content):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="The file content does not match its extension.")
+
+    clean_stem = re.sub(r"[^a-zA-Z0-9_\-]", "_", Path(file.filename or "file").stem)[:40] or "campaign_file"
+    unique_name = f"{clean_stem}_{uuid.uuid4().hex[:8]}{ext}"
+    dest_path = CAMPAIGN_UPLOAD_DIR / unique_name
+    CAMPAIGN_UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    with open(dest_path, "wb") as f:
+        f.write(content)
+
+    return {
+        "id": uuid.uuid4().hex[:12],
+        "name": file.filename or unique_name,
+        "url": f"/api/campaigns/attachments/{unique_name}",
+        "kind": "image" if ext in _CAMPAIGN_IMAGE_EXTS else "document",
+        "size": len(content),
+        "uploadedAt": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+@router.get("/campaigns/attachments/{filename}")
+async def get_campaign_attachment(filename: str, user: CurrentUser):
+    _require_role(user, DONOR_READ_ROLES)
+    clean_name = Path(filename).name
+    file_path = CAMPAIGN_UPLOAD_DIR / clean_name
+    if not file_path.exists() or not file_path.is_file():
+        raise HTTPException(status_code=404, detail="Campaign attachment not found.")
+    return FileResponse(file_path, content_disposition_type="inline")
+
+
 @router.get("/campaigns")
 def list_campaigns_endpoint(
     user: CurrentUser,
@@ -1800,15 +1963,14 @@ def list_campaigns_endpoint(
     if search:
         term = f"%{search.strip()}%"
         conds = [campaigns_tbl.c.name.ilike(term)]
-        for col_name in ("campaign_code", "description", "cause_category", "campaign_lead"):
+        for col_name in ("campaign_code", "description", "cause_category", "campaign_lead", "materials_raised_summary"):
             if col_name in campaigns_tbl.c:
                 conds.append(campaigns_tbl.c[col_name].ilike(term))
         stmt = stmt.where(or_(*conds))
     order_col = campaigns_tbl.c.created_at if "created_at" in campaigns_tbl.c else campaigns_tbl.c.name
     rows = db.execute(stmt.order_by(order_col.desc()).limit(limit).offset(offset)).mappings().all()
-    contrib_rows = _safe_rows(db, "contributions")
-    project_map = {str(p["id"]): str(p.get("name") or "") for p in _safe_rows(db, "projects")}
-    items = [_enrich_campaign_row(dict(r), contrib_rows, project_map) for r in rows]
+    contrib_rows, items_by_contrib, project_map = _load_campaign_context(db)
+    items = [_enrich_campaign_row(dict(r), contrib_rows, items_by_contrib, project_map) for r in rows]
     return {"items": items, "total": len(items), "limit": limit, "offset": offset}
 
 
@@ -1820,9 +1982,8 @@ def get_campaign_endpoint(record_id: str, user: CurrentUser, db: DbSession):
     row = db.execute(select(campaigns_tbl).where(campaigns_tbl.c.id == pk)).mappings().first()
     if row is None:
         raise HTTPException(status_code=404, detail="Campaign not found.")
-    contrib_rows = _safe_rows(db, "contributions")
-    project_map = {str(p["id"]): str(p.get("name") or "") for p in _safe_rows(db, "projects")}
-    return _enrich_campaign_row(dict(row), contrib_rows, project_map)
+    contrib_rows, items_by_contrib, project_map = _load_campaign_context(db)
+    return _enrich_campaign_row(dict(row), contrib_rows, items_by_contrib, project_map)
 
 
 @router.post("/campaigns", status_code=status.HTTP_201_CREATED)
@@ -1851,9 +2012,8 @@ def create_campaign_endpoint(payload: dict[str, Any], user: CurrentUser, db: DbS
         db.rollback()
         raise HTTPException(status_code=422, detail="One or more campaign fields have an invalid value.") from error
 
-    contrib_rows = _safe_rows(db, "contributions")
-    project_map = {str(p["id"]): str(p.get("name") or "") for p in _safe_rows(db, "projects")}
-    return _enrich_campaign_row(created, contrib_rows, project_map)
+    contrib_rows, items_by_contrib, project_map = _load_campaign_context(db)
+    return _enrich_campaign_row(created, contrib_rows, items_by_contrib, project_map)
 
 
 @router.patch("/campaigns/{record_id}")
@@ -1889,9 +2049,109 @@ def update_campaign_endpoint(record_id: str, payload: dict[str, Any], user: Curr
         db.rollback()
         raise HTTPException(status_code=422, detail="One or more campaign fields have an invalid value.") from error
 
-    contrib_rows = _safe_rows(db, "contributions")
-    project_map = {str(p["id"]): str(p.get("name") or "") for p in _safe_rows(db, "projects")}
-    return _enrich_campaign_row(updated, contrib_rows, project_map)
+    contrib_rows, items_by_contrib, project_map = _load_campaign_context(db)
+    return _enrich_campaign_row(updated, contrib_rows, items_by_contrib, project_map)
+
+
+@router.post("/campaigns/{record_id}/progress")
+def update_campaign_progress_endpoint(record_id: str, payload: dict[str, Any], user: CurrentUser, db: DbSession):
+    _require_role(user, DONOR_WRITE_ROLES)
+    campaigns_tbl = _get_table(db, "campaigns")
+    pk = _pk_value(campaigns_tbl.c.id, record_id)
+    existing = db.execute(select(campaigns_tbl).where(campaigns_tbl.c.id == pk)).mappings().first()
+    if existing is None:
+        raise HTTPException(status_code=404, detail="Campaign not found.")
+
+    allowed_progress = {
+        "manualRaisedAmount",
+        "manualGiftsCount",
+        "materialsRaisedSummary",
+        "targetPeople",
+        "peopleReached",
+        "coverImageUrl",
+        "attachments",
+        "progressNotes",
+    }
+    filtered = {k: v for k, v in (payload or {}).items() if k in allowed_progress}
+    if not filtered:
+        raise HTTPException(status_code=422, detail="Provide at least one progress or media field to update.")
+
+    values = _prepare_campaign_values(db, campaigns_tbl, filtered, existing=dict(existing))
+    if "updated_at" in campaigns_tbl.c:
+        values["updated_at"] = datetime.now(timezone.utc)
+
+    updated = dict(
+        db.execute(
+            update(campaigns_tbl).where(campaigns_tbl.c.id == pk).values(**values).returning(*campaigns_tbl.columns)
+        )
+        .mappings()
+        .one()
+    )
+    _record_audit(db, user, "update_progress", "campaigns", record_id, {"fields": sorted(values)})
+    db.commit()
+
+    contrib_rows, items_by_contrib, project_map = _load_campaign_context(db)
+    return _enrich_campaign_row(updated, contrib_rows, items_by_contrib, project_map)
+
+
+@router.post("/campaigns/{record_id}/complete")
+def complete_campaign_endpoint(record_id: str, payload: dict[str, Any] | None, user: CurrentUser, db: DbSession):
+    _require_role(user, DONOR_WRITE_ROLES)
+    campaigns_tbl = _get_table(db, "campaigns")
+    pk = _pk_value(campaigns_tbl.c.id, record_id)
+    existing = db.execute(select(campaigns_tbl).where(campaigns_tbl.c.id == pk)).mappings().first()
+    if existing is None:
+        raise HTTPException(status_code=404, detail="Campaign not found.")
+
+    body = payload or {}
+    raw_end = body.get("endsOn")
+    starts_on = existing.get("starts_on")
+    if isinstance(starts_on, datetime):
+        starts_on = starts_on.date()
+
+    if raw_end in (None, ""):
+        end_date = date.today()
+        if starts_on is not None and end_date < starts_on:
+            end_date = starts_on
+    else:
+        end_date = _convert_col_value(campaigns_tbl.c.ends_on, raw_end)
+        if starts_on is not None and end_date is not None and end_date < starts_on:
+            raise HTTPException(status_code=422, detail="Completion date cannot be earlier than the campaign start date.")
+
+    notes = str(body.get("completionNotes") or "").strip()
+    update_vals: dict[str, Any] = {
+        "status": "Completed",
+        "ends_on": end_date,
+    }
+    if notes and "description" in campaigns_tbl.c:
+        existing_desc = str(existing.get("description") or "").strip()
+        tag = f"[Completed {end_date.isoformat()}]: {notes}"
+        update_vals["description"] = f"{existing_desc}\n{tag}".strip() if existing_desc else tag
+    if "updated_at" in campaigns_tbl.c:
+        update_vals["updated_at"] = datetime.now(timezone.utc)
+
+    updated = dict(
+        db.execute(
+            update(campaigns_tbl)
+            .where(campaigns_tbl.c.id == pk)
+            .values(**update_vals)
+            .returning(*campaigns_tbl.columns)
+        )
+        .mappings()
+        .one()
+    )
+    _record_audit(
+        db,
+        user,
+        "complete",
+        "campaigns",
+        record_id,
+        {"ends_on": end_date.isoformat(), "hasNotes": bool(notes)},
+    )
+    db.commit()
+
+    contrib_rows, items_by_contrib, project_map = _load_campaign_context(db)
+    return _enrich_campaign_row(updated, contrib_rows, items_by_contrib, project_map)
 
 
 @router.delete("/campaigns/{record_id}", status_code=status.HTTP_204_NO_CONTENT)
