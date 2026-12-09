@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import usePersistentState from '../../hooks/usePersistentState';
+import { apiList, apiRequest } from '../../services/apiClient';
 import {
   AreaChart, Area, BarChart, Bar, PieChart, Pie, Cell,
   ResponsiveContainer, XAxis, YAxis, Tooltip, CartesianGrid,
@@ -12,6 +13,7 @@ import {
   UserRoundCheck, Users, BriefcaseBusiness, ArrowRight, Eye,
   BellRing, Download, Search, ClipboardList, TimerReset, ShieldCheck,
   Wand2, Send, Building2, BarChart3, Plus, X, Mail, Phone, Edit, Trash2, Check,
+  Copy, FileEdit,
 } from 'lucide-react';
 import {
   activityLog,
@@ -40,7 +42,9 @@ import {
   type ContributionItem,
   type DepartmentWorkspaceTask,
   type DonorProfileItem,
+  type GreetingTemplateItem,
   type OccasionItem,
+  type OccasionTriggerRecord,
   type PipelineLaneItem,
 } from './sharedData';
 
@@ -152,13 +156,539 @@ function SectionHeader({ title, subtitle, actions }: { title: string; subtitle?:
   );
 }
 
+const MONTH_INDEX_MAP: Record<string, number> = {
+  jan: 0, january: 0, feb: 1, february: 1, mar: 2, march: 2, apr: 3, april: 3,
+  may: 4, jun: 5, june: 5, jul: 6, july: 6, aug: 7, august: 7, sep: 8, sept: 8,
+  september: 8, oct: 9, october: 9, nov: 10, november: 10, dec: 11, december: 11,
+};
+
+function parseNextOccasionDate(rawDate: string): { nextDate: Date; daysUntil: number; formattedDate: string } | null {
+  const cleaned = (rawDate || '').trim();
+  if (!cleaned) return null;
+
+  const now = new Date();
+  const todayMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  let month: number | null = null;
+  let day: number | null = null;
+  let explicitFutureDate: Date | null = null;
+
+  const isoMatch = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(cleaned);
+  if (isoMatch) {
+    const yr = Number(isoMatch[1]);
+    month = Number(isoMatch[2]) - 1;
+    day = Number(isoMatch[3]);
+    const exact = new Date(yr, month, day);
+    if (!Number.isNaN(exact.getTime()) && exact >= todayMidnight) {
+      explicitFutureDate = exact;
+    }
+  } else {
+    const textMatch = /^(\d{1,2})\s+([A-Za-z]+)(?:\s+\d{4})?$/.exec(cleaned);
+    if (textMatch) {
+      day = Number(textMatch[1]);
+      month = MONTH_INDEX_MAP[textMatch[2].toLowerCase()] ?? null;
+    }
+  }
+
+  if (month === null || day === null || month < 0 || month > 11 || day < 1 || day > 31) {
+    return null;
+  }
+
+  let candidate = explicitFutureDate ?? new Date(todayMidnight.getFullYear(), month, day);
+  if (candidate < todayMidnight) {
+    candidate = new Date(todayMidnight.getFullYear() + 1, month, day);
+  }
+  const daysUntil = Math.round((candidate.getTime() - todayMidnight.getTime()) / 86400000);
+  const formattedDate = candidate.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+  return { nextDate: candidate, daysUntil, formattedDate };
+}
+
+function getTriggerStage(
+  occ: OccasionItem,
+  daysUntil: number,
+  rules: { enable7Day?: boolean; enable3Day?: boolean } = { enable7Day: true, enable3Day: true },
+): '7-day' | '3-day' | 'today' | null {
+  if (daysUntil === 0) return 'today';
+  if (daysUntil >= 1 && daysUntil <= 3 && rules.enable3Day !== false && occ.trigger3Days !== false) return '3-day';
+  if (daysUntil >= 4 && daysUntil <= 7 && rules.enable7Day !== false && occ.trigger7Days !== false) return '7-day';
+  return null;
+}
+
+function renderDraftWishText(
+  templateText: string,
+  personName: string,
+  occasionType: string,
+  occasionDate: string,
+  city = 'our community',
+): string {
+  return (templateText || '')
+    .replace(/\{name\}/g, personName || 'Valued Supporter')
+    .replace(/\{occasion\}/g, occasionType || 'Special Occasion')
+    .replace(/\{date\}/g, occasionDate || '')
+    .replace(/\{city\}/g, city || 'our community');
+}
+
+function normalizeTemplates(items: Partial<GreetingTemplateItem>[]): GreetingTemplateItem[] {
+  return (items.length ? items : greetingTemplates).map((t, idx) => ({
+    id: t.id || `tpl-${idx}`,
+    name: t.name || 'Draft Greeting Template',
+    category: t.category || 'Birthday',
+    status: t.status === 'Ready' ? 'Ready' : 'Draft',
+    subject: t.subject || `[Draft] Warm ${t.category || 'Occasion'} Wishes from Hope Foundation`,
+    template: t.template || greetingTemplates[0].template,
+  }));
+}
+
+function useSyncedOccasionTriggers(
+  occasions: OccasionItem[],
+  templates: GreetingTemplateItem[],
+  profiles: BirthdayProfileItem[],
+  rules: { enable7Day?: boolean; enable3Day?: boolean } = { enable7Day: true, enable3Day: true },
+) {
+  const [triggers, setTriggers] = usePersistentState<OccasionTriggerRecord[]>('birthday-project.triggers.v1', []);
+
+  useEffect(() => {
+    const normalizedTpls = normalizeTemplates(templates);
+    const defaultTpl = normalizedTpls[0] ?? greetingTemplates[0];
+    setTriggers((current) => {
+      let changed = false;
+      const next = [...current];
+      const newlyTriggeredMessages: string[] = [];
+
+      for (const occ of occasions) {
+        const parsed = parseNextOccasionDate(occ.date);
+        if (!parsed) continue;
+        const stage = getTriggerStage(occ, parsed.daysUntil, rules);
+        if (!stage) continue;
+
+        const yearKey = parsed.nextDate.getFullYear();
+        const trigId = `${occ.id}-${yearKey}-${stage}`;
+        const existingIdx = next.findIndex((t) => t.id === trigId);
+        const personName = occ.donorName || occ.title;
+        const matchedProfile = profiles.find((p) => p.name.toLowerCase() === personName.toLowerCase());
+        const occType = occ.occasionType || 'Birthday';
+        const matchedTpl =
+          normalizedTpls.find((t) => t.category.toLowerCase() === occType.toLowerCase()) ?? defaultTpl;
+        const message =
+          stage === 'today'
+            ? `Today is ${personName}'s ${occType} (${parsed.formattedDate}) — you have to wish them today!`
+            : stage === '3-day'
+              ? `3-Day Reminder Trigger: Only ${parsed.daysUntil} day(s) left — you have to wish ${personName} on ${parsed.formattedDate}.`
+              : `7-Day Reminder Trigger: ${parsed.daysUntil} days left — prepare and review draft wish for ${personName} (${parsed.formattedDate}).`;
+
+        if (existingIdx === -1) {
+          changed = true;
+          const draftWish = renderDraftWishText(
+            matchedTpl.template,
+            personName,
+            occType,
+            parsed.formattedDate,
+            matchedProfile?.city || 'our community',
+          );
+          next.unshift({
+            id: trigId,
+            occasionId: occ.id,
+            personName,
+            occasionTitle: occ.title,
+            occasionType: occType,
+            occasionDate: parsed.formattedDate,
+            daysLeft: parsed.daysUntil,
+            stage,
+            message,
+            draftWish,
+            draftStatus: 'Draft',
+            triggeredAt: new Date().toISOString(),
+          });
+          newlyTriggeredMessages.push(message);
+        } else if (next[existingIdx].daysLeft !== parsed.daysUntil || next[existingIdx].message !== message) {
+          changed = true;
+          next[existingIdx] = {
+            ...next[existingIdx],
+            daysLeft: parsed.daysUntil,
+            occasionDate: parsed.formattedDate,
+            message,
+          };
+        }
+      }
+
+      if (newlyTriggeredMessages.length > 0) {
+        setTimeout(() => {
+          notifyModule(newlyTriggeredMessages[0]);
+        }, 150);
+      }
+      return changed ? next : current;
+    });
+  }, [occasions, templates, profiles, rules.enable7Day, rules.enable3Day, setTriggers]);
+
+  return [triggers, setTriggers] as const;
+}
+
+interface DonorDirectoryLite {
+  id: string;
+  displayName: string;
+  email?: string;
+  phone?: string;
+  whatsappOptIn?: boolean;
+  city?: string;
+}
+
+interface BirthdayWishLogItem {
+  id: string;
+  donorId?: string | null;
+  occasionId?: string;
+  triggerId?: string;
+  recipientName: string;
+  recipientEmail?: string;
+  recipientPhone?: string;
+  occasionType: string;
+  occasionDate: string;
+  channel: 'Email' | 'WhatsApp';
+  subject?: string;
+  messageBody: string;
+  providerMessageId?: string;
+  status: 'Sent' | 'Failed' | 'Skipped';
+  errorMessage?: string;
+  sentAt?: string | null;
+  createdAt?: string | null;
+}
+
+interface SendWishChannelOutcome {
+  status: 'Sent' | 'Failed' | 'Skipped';
+  detail: string;
+  providerMessageId?: string;
+}
+
+interface SendWishApiResponse {
+  email?: SendWishChannelOutcome | null;
+  whatsapp?: SendWishChannelOutcome | null;
+  anySent: boolean;
+  logs: BirthdayWishLogItem[];
+}
+
+interface SendWishDraftTarget {
+  donorId?: string | null;
+  occasionId?: string;
+  triggerId?: string;
+  recipientName: string;
+  occasionType: string;
+  occasionDate: string;
+  subject: string;
+  message: string;
+  city?: string;
+}
+
+function buildCleanWishSubject(
+  rawSubject: string,
+  personName: string,
+  occasionType: string,
+  dateStr: string,
+  city = 'Bengaluru',
+): string {
+  const cleaned = (rawSubject || 'Warm {occasion} Wishes from Hope Foundation!')
+    .replace(/^\[Draft\]\s*/i, '')
+    .trim();
+  return renderDraftWishText(cleaned, personName, occasionType, dateStr, city);
+}
+
+function useDonorDirectory() {
+  const [donors, setDonors] = useState<DonorDirectoryLite[]>([]);
+  useEffect(() => {
+    let active = true;
+    apiList<DonorDirectoryLite>('donors', { limit: 200 })
+      .then((res) => {
+        if (active && Array.isArray(res?.items)) {
+          setDonors(res.items);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+  return donors;
+}
+
+function SendBirthdayWishDialog({
+  target,
+  donors,
+  profiles,
+  onClose,
+  onSuccess,
+}: {
+  target: SendWishDraftTarget;
+  donors: DonorDirectoryLite[];
+  profiles: BirthdayProfileItem[];
+  onClose: () => void;
+  onSuccess: (res: SendWishApiResponse) => void;
+}) {
+  const matchedDonor = useMemo(() => {
+    if (target.donorId) {
+      const byId = donors.find((d) => d.id === target.donorId);
+      if (byId) return byId;
+    }
+    const needle = target.recipientName.trim().toLowerCase();
+    if (!needle) return undefined;
+    return (
+      donors.find((d) => d.displayName.trim().toLowerCase() === needle) ??
+      donors.find((d) => d.displayName.trim().toLowerCase().includes(needle) || needle.includes(d.displayName.trim().toLowerCase()))
+    );
+  }, [donors, target.donorId, target.recipientName]);
+
+  const matchedProfile = useMemo(() => {
+    const needle = target.recipientName.trim().toLowerCase();
+    return profiles.find((p) => p.name.trim().toLowerCase() === needle);
+  }, [profiles, target.recipientName]);
+
+  const [selectedDonorId, setSelectedDonorId] = useState<string>(matchedDonor?.id ?? '');
+  const [recipientName, setRecipientName] = useState<string>(matchedDonor?.displayName ?? target.recipientName);
+  const [recipientEmail, setRecipientEmail] = useState<string>(matchedDonor?.email ?? '');
+  const [recipientPhone, setRecipientPhone] = useState<string>(matchedDonor?.phone ?? matchedProfile?.phone ?? '');
+  const [whatsappOptIn, setWhatsappOptIn] = useState<boolean>(matchedDonor?.whatsappOptIn ?? true);
+  const [sendEmail, setSendEmail] = useState<boolean>(true);
+  const [sendWhatsApp, setSendWhatsApp] = useState<boolean>(true);
+  const [subject, setSubject] = useState<string>(
+    buildCleanWishSubject(target.subject, target.recipientName, target.occasionType, target.occasionDate, target.city || 'Bengaluru'),
+  );
+  const [message, setMessage] = useState<string>(target.message);
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [result, setResult] = useState<SendWishApiResponse | null>(null);
+
+  useEffect(() => {
+    if (matchedDonor && !selectedDonorId && !recipientEmail && !recipientPhone) {
+      setSelectedDonorId(matchedDonor.id);
+      setRecipientName(matchedDonor.displayName);
+      setRecipientEmail(matchedDonor.email ?? '');
+      setRecipientPhone(matchedDonor.phone ?? '');
+      setWhatsappOptIn(matchedDonor.whatsappOptIn ?? true);
+    }
+  }, [matchedDonor, selectedDonorId, recipientEmail, recipientPhone]);
+
+  const handleSelectDonor = (donorId: string) => {
+    setSelectedDonorId(donorId);
+    const chosen = donors.find((d) => d.id === donorId);
+    if (chosen) {
+      setRecipientName(chosen.displayName);
+      setRecipientEmail(chosen.email ?? '');
+      setRecipientPhone(chosen.phone ?? '');
+      setWhatsappOptIn(chosen.whatsappOptIn ?? true);
+    }
+  };
+
+  const handleSend = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSubmitError(null);
+    const channels: ('email' | 'whatsapp')[] = [];
+    if (sendEmail) channels.push('email');
+    if (sendWhatsApp) channels.push('whatsapp');
+    if (channels.length === 0) {
+      setSubmitError('Select at least one delivery channel (Email or WhatsApp).');
+      return;
+    }
+    if (sendEmail && !recipientEmail.trim() && !selectedDonorId) {
+      setSubmitError('Enter a recipient email address or link a donor record with an email.');
+      return;
+    }
+    if (sendWhatsApp && !recipientPhone.trim() && !selectedDonorId) {
+      setSubmitError('Enter a recipient WhatsApp/phone number or link a donor record.');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const res = await apiRequest<SendWishApiResponse>('/birthday-project/send-wish', {
+        method: 'POST',
+        body: JSON.stringify({
+          donorId: selectedDonorId || null,
+          occasionId: target.occasionId ?? '',
+          triggerId: target.triggerId ?? '',
+          recipientName: recipientName.trim() || target.recipientName,
+          recipientEmail: recipientEmail.trim(),
+          recipientPhone: recipientPhone.trim(),
+          occasionType: target.occasionType,
+          occasionDate: target.occasionDate,
+          subject: subject.trim() || `Warm ${target.occasionType} Wishes from Hope Foundation!`,
+          message: message.trim(),
+          channels,
+          whatsappOptIn,
+        }),
+      });
+      setResult(res);
+      onSuccess(res);
+    } catch (err) {
+      setSubmitError(err instanceof Error ? err.message : 'Unable to send occasion wish.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <Dialog title={`Send ${target.occasionType} Wish — ${target.recipientName}`} onClose={onClose}>
+      <form className="space-y-3" onSubmit={handleSend}>
+        <div className="rounded-lg bg-teal-50/70 border border-teal-200 px-3 py-2 text-xs text-teal-900">
+          Occasion: <strong>{target.occasionType}</strong> · Date: <strong>{target.occasionDate}</strong>
+        </div>
+
+        <label className="form-label">
+          Link Registered Donor (Optional — auto-fills Email &amp; WhatsApp)
+          <select
+            className="form-input mt-1 text-sm"
+            value={selectedDonorId}
+            onChange={(e) => handleSelectDonor(e.target.value)}
+          >
+            <option value="">-- Enter manually or match by name --</option>
+            {donors.map((donor) => (
+              <option key={donor.id} value={donor.id}>
+                {donor.displayName} {donor.email ? `· ${donor.email}` : ''} {donor.phone ? `· ${donor.phone}` : ''}
+              </option>
+            ))}
+          </select>
+        </label>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <label className="form-label">
+            Recipient Name
+            <input
+              required
+              className="form-input mt-1 text-sm"
+              value={recipientName}
+              onChange={(e) => setRecipientName(e.target.value)}
+            />
+          </label>
+          <label className="form-label">
+            Recipient Email
+            <input
+              type="email"
+              className="form-input mt-1 text-sm"
+              placeholder="donor@example.com"
+              value={recipientEmail}
+              onChange={(e) => setRecipientEmail(e.target.value)}
+            />
+          </label>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+          <label className="form-label">
+            WhatsApp / Phone Number
+            <input
+              className="form-input mt-1 text-sm"
+              placeholder="e.g. +919876543210"
+              value={recipientPhone}
+              onChange={(e) => setRecipientPhone(e.target.value)}
+            />
+          </label>
+          <label className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={whatsappOptIn}
+              onChange={(e) => setWhatsappOptIn(e.target.checked)}
+              className="rounded text-teal-600"
+            />
+            <span>WhatsApp Opt-In Consent Verified</span>
+          </label>
+        </div>
+
+        <div className="flex flex-wrap gap-4 rounded-lg bg-slate-50 p-2.5 text-xs font-medium text-slate-700">
+          <label className="flex items-center gap-2 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={sendEmail}
+              onChange={(e) => setSendEmail(e.target.checked)}
+              className="rounded text-teal-600"
+            />
+            <Mail size={13} className="text-blue-600" /> Send via Email
+          </label>
+          <label className="flex items-center gap-2 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={sendWhatsApp}
+              onChange={(e) => setSendWhatsApp(e.target.checked)}
+              className="rounded text-teal-600"
+            />
+            <MessageSquare size={13} className="text-emerald-600" /> Send via WhatsApp
+          </label>
+        </div>
+
+        {sendEmail && (
+          <label className="form-label">
+            Email Subject
+            <input
+              className="form-input mt-1 text-sm"
+              value={subject}
+              onChange={(e) => setSubject(e.target.value)}
+            />
+          </label>
+        )}
+
+        <label className="form-label">
+          Personalised Wish Message
+          <textarea
+            required
+            className="form-input mt-1 min-h-[120px] text-sm"
+            value={message}
+            onChange={(e) => setMessage(e.target.value)}
+          />
+        </label>
+
+        {submitError && (
+          <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+            {submitError}
+          </div>
+        )}
+
+        {result && (
+          <div className="space-y-1.5 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs">
+            <div className="font-bold text-slate-700">Delivery Outcome</div>
+            {result.email && (
+              <div className="flex items-start justify-between gap-2">
+                <span className="font-semibold text-slate-700">Email:</span>
+                <div className="text-right">
+                  <StatusBadge
+                    label={result.email.status}
+                    tone={result.email.status === 'Sent' ? 'green' : result.email.status === 'Skipped' ? 'amber' : 'red'}
+                  />
+                  {result.email.detail && <div className="text-[11px] text-slate-500 mt-0.5">{result.email.detail}</div>}
+                </div>
+              </div>
+            )}
+            {result.whatsapp && (
+              <div className="flex items-start justify-between gap-2">
+                <span className="font-semibold text-slate-700">WhatsApp:</span>
+                <div className="text-right">
+                  <StatusBadge
+                    label={result.whatsapp.status}
+                    tone={result.whatsapp.status === 'Sent' ? 'green' : result.whatsapp.status === 'Skipped' ? 'amber' : 'red'}
+                  />
+                  {result.whatsapp.detail && <div className="text-[11px] text-slate-500 mt-0.5">{result.whatsapp.detail}</div>}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        <div className="flex justify-end gap-2 pt-1">
+          <button type="button" className="btn-secondary text-xs" onClick={onClose}>
+            Close
+          </button>
+          <button type="submit" disabled={submitting} className="btn-primary text-xs">
+            <Send size={13} /> {submitting ? 'Sending Wish...' : 'Send Wish Now'}
+          </button>
+        </div>
+      </form>
+    </Dialog>
+  );
+}
+
 /* ═══════════════════════════════════════════════════════════════════════
    1. BIRTHDAY PROJECT DASHBOARD
    ═══════════════════════════════════════════════════════════════════════ */
 export function BirthdayProjectDashboard() {
   const navigate = useNavigate();
   const [profiles] = usePersistentState<BirthdayProfileItem[]>('birthday-project.profiles', birthdayProfiles);
-  const [occasions] = usePersistentState<OccasionItem[]>('birthday-project.occasions', initialOccasionsList);
+  const [occasions] = usePersistentState<OccasionItem[]>('birthday-project.occasions.v2', initialOccasionsList);
+  const [rawTemplates] = usePersistentState<GreetingTemplateItem[]>('birthday-project.templates', greetingTemplates);
+  const templates = useMemo(() => normalizeTemplates(rawTemplates), [rawTemplates]);
+  const [triggers, setTriggers] = useSyncedOccasionTriggers(occasions, templates, profiles);
+  const donors = useDonorDirectory();
+  const [sendWishTarget, setSendWishTarget] = useState<SendWishDraftTarget | null>(null);
   const [tasks] = usePersistentState<BirthdayTaskItem[]>('birthday-project.tasks', birthdayTasks);
   const [contributions] = usePersistentState<ContributionItem[]>('donor-management.contributions', [
     { donor: 'Asha Nair', category: 'Online Donations', amount: 25000, date: '09 Oct 2026', group: 'Public & Small' },
@@ -168,10 +698,11 @@ export function BirthdayProjectDashboard() {
 
   const totalRaised = useMemo(() => contributions.reduce((sum, item) => sum + item.amount, 0), [contributions]);
   const pendingTasks = useMemo(() => tasks.filter((t) => t.status !== 'Completed').length, [tasks]);
+  const activeTriggers = useMemo(() => triggers.filter((t) => t.draftStatus === 'Draft'), [triggers]);
 
   const quickActions = [
-    { label: 'Create greeting template', path: '/birthday-project/occasions' },
-    { label: 'Schedule occasion reminder', path: '/birthday-project/occasions' },
+    { label: 'Edit draft greeting templates', path: '/birthday-project/occasions' },
+    { label: 'View 7-day & 3-day wish triggers', path: '/birthday-project/occasions' },
     { label: 'Start guided donor outreach', path: '/birthday-project/action-workspace' },
     { label: 'Review engagement task board', path: '/birthday-project/engagement' },
   ];
@@ -184,17 +715,103 @@ export function BirthdayProjectDashboard() {
           <p className="page-subtitle">Personalised donor outreach, occasion tracking, celebration milestones, and team performance</p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <button className="btn-secondary text-sm" onClick={() => navigate('/birthday-project/occasions')}><CalendarDays size={15} /> Occasions calendar</button>
+          <button className="btn-secondary text-sm" onClick={() => navigate('/birthday-project/occasions')}><CalendarDays size={15} /> Occasions &amp; Drafts</button>
           <button className="btn-primary text-sm" onClick={() => navigate('/birthday-project/action-workspace')}><Sparkles size={15} /> Start Action</button>
         </div>
       </div>
 
       <div className="grid grid-cols-2 xl:grid-cols-4 gap-4">
         <StatCard icon={<HeartHandshake size={18} />} label="Celebration contacts" value={String(profiles.length)} sub="Active in outreach" tone="teal" />
-        <StatCard icon={<Cake size={18} />} label="Upcoming occasions" value={String(occasions.length)} sub="Next 30 days" tone="blue" />
-        <StatCard icon={<ClipboardList size={18} />} label="Active tasks" value={String(tasks.length)} sub={`${pendingTasks} pending`} tone="amber" />
+        <StatCard icon={<BellRing size={18} />} label="Active wish triggers" value={String(activeTriggers.length)} sub="7-day &amp; 3-day alerts" tone="amber" />
+        <StatCard icon={<ClipboardList size={18} />} label="Active tasks" value={String(tasks.length)} sub={`${pendingTasks} pending`} tone="blue" />
         <StatCard icon={<CircleDollarSign size={18} />} label="Celebration gifts & pledges" value={`₹${(totalRaised / 100000).toFixed(1)}L`} sub="Recorded to date" tone="green" />
       </div>
+
+      {activeTriggers.length > 0 && (
+        <div className="card border-amber-200/80">
+          <SectionHeader
+            title={`Upcoming Wish Triggers (${activeTriggers.length})`}
+            subtitle="Automatic reminders generated 7 days and 3 days before each occasion with ready Draft wishes"
+            actions={<button className="btn-secondary text-xs" onClick={() => navigate('/birthday-project/occasions')}>Open Drafts &amp; Calendar <ArrowRight size={13} /></button>}
+          />
+          <div className="card-body grid grid-cols-1 lg:grid-cols-2 gap-3">
+            {activeTriggers.slice(0, 4).map((trig) => (
+              <div key={trig.id} className="rounded-xl border border-amber-200 bg-amber-50/50 p-3.5 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <StatusBadge
+                      label={trig.stage === 'today' ? 'Today' : trig.stage === '3-day' ? '3-Day Trigger' : '7-Day Trigger'}
+                      tone={trig.stage === '3-day' || trig.stage === 'today' ? 'red' : 'amber'}
+                    />
+                    <StatusBadge label="Draft Wish" tone="blue" />
+                  </div>
+                  <span className="text-[11px] font-semibold text-slate-500">{trig.occasionDate}</span>
+                </div>
+                <div className="text-sm font-bold text-slate-800">{trig.message}</div>
+                <div className="rounded-lg bg-white border border-slate-200/80 p-2.5 text-xs text-slate-600 whitespace-pre-line line-clamp-3">
+                  {trig.draftWish}
+                </div>
+                <div className="flex flex-wrap gap-2 pt-1">
+                  <button
+                    type="button"
+                    className="btn-secondary !py-1 text-xs"
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(trig.draftWish);
+                      notifyModule(`Copied draft wish for ${trig.personName}`);
+                    }}
+                  >
+                    <Copy size={12} /> Copy Draft
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-primary !py-1 text-xs"
+                    onClick={() =>
+                      setSendWishTarget({
+                        occasionId: trig.occasionId,
+                        triggerId: trig.id,
+                        recipientName: trig.personName,
+                        occasionType: trig.occasionType,
+                        occasionDate: trig.occasionDate,
+                        subject: `Warm {occasion} Wishes for {name}!`,
+                        message: trig.draftWish,
+                      })
+                    }
+                  >
+                    <Send size={12} /> Send Email / WA
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-secondary !py-1 text-xs"
+                    onClick={() => {
+                      setTriggers((cur) => cur.map((item) => item.id === trig.id ? { ...item, draftStatus: 'Wished' } : item));
+                      notifyModule(`Marked ${trig.personName} as wished`);
+                    }}
+                  >
+                    <Check size={12} /> Mark Wished
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {sendWishTarget && (
+        <SendBirthdayWishDialog
+          target={sendWishTarget}
+          donors={donors}
+          profiles={profiles}
+          onClose={() => setSendWishTarget(null)}
+          onSuccess={(res) => {
+            if (res.anySent && sendWishTarget.triggerId) {
+              setTriggers((cur) =>
+                cur.map((item) => (item.id === sendWishTarget.triggerId ? { ...item, draftStatus: 'Wished' } : item)),
+              );
+              notifyModule(`Sent occasion wish to ${sendWishTarget.recipientName}`);
+            }
+          }}
+        />
+      )}
 
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
         <div className="card xl:col-span-2">
@@ -539,47 +1156,274 @@ export function BirthdayProjectProfiles() {
    ═══════════════════════════════════════════════════════════════════════ */
 export function BirthdayProjectOccasions() {
   const [view, setView] = useState<'Month' | 'Week' | 'List'>('Week');
-  const [days, setDays] = useState('7');
   const [priorityOnly, setPriorityOnly] = useState(false);
-  const [occasions, setOccasions] = usePersistentState<OccasionItem[]>('birthday-project.occasions', initialOccasionsList);
-  const [templates, setTemplates] = usePersistentState('birthday-project.templates', greetingTemplates);
+  const [enable7DayRule, setEnable7DayRule] = usePersistentState<boolean>('birthday-project.rule-7d', true);
+  const [enable3DayRule, setEnable3DayRule] = usePersistentState<boolean>('birthday-project.rule-3d', true);
+  const [profiles] = usePersistentState<BirthdayProfileItem[]>('birthday-project.profiles', birthdayProfiles);
+  const [occasions, setOccasions] = usePersistentState<OccasionItem[]>('birthday-project.occasions.v2', initialOccasionsList);
+  const [rawTemplates, setRawTemplates] = usePersistentState<GreetingTemplateItem[]>('birthday-project.templates', greetingTemplates);
+  const templates = useMemo(() => normalizeTemplates(rawTemplates), [rawTemplates]);
+  const [triggers, setTriggers] = useSyncedOccasionTriggers(occasions, templates, profiles, {
+    enable7Day: enable7DayRule,
+    enable3Day: enable3DayRule,
+  });
+
   const [selectedTemplateId, setSelectedTemplateId] = useState(templates[0]?.id ?? 'tpl-bday-ind');
   const [showAddOccasion, setShowAddOccasion] = useState(false);
+  const [showNewTemplate, setShowNewTemplate] = useState(false);
+  const [editingTrigger, setEditingTrigger] = useState<OccasionTriggerRecord | null>(null);
+  const [editingDraftText, setEditingDraftText] = useState('');
+  const donors = useDonorDirectory();
+  const [sendWishTarget, setSendWishTarget] = useState<SendWishDraftTarget | null>(null);
+  const [wishLogs, setWishLogs] = useState<BirthdayWishLogItem[]>([]);
+  const [newOccasionDonorName, setNewOccasionDonorName] = useState('');
+  const [newOccasionDonorId, setNewOccasionDonorId] = useState('');
 
-  const activeTemplate = templates.find((t) => t.id === selectedTemplateId) ?? templates[0];
-  const [templateText, setTemplateText] = useState(activeTemplate?.template ?? '');
+  const loadWishLogs = () => {
+    apiRequest<{ items: BirthdayWishLogItem[] }>('/birthday-project/wish-logs?limit=25')
+      .then((res) => {
+        if (Array.isArray(res?.items)) setWishLogs(res.items);
+      })
+      .catch(() => {});
+  };
 
   useEffect(() => {
-    if (activeTemplate) setTemplateText(activeTemplate.template);
+    loadWishLogs();
+  }, []);
+
+  const activeTemplate = templates.find((t) => t.id === selectedTemplateId) ?? templates[0];
+  const [templateSubject, setTemplateSubject] = useState(activeTemplate?.subject ?? '');
+  const [templateText, setTemplateText] = useState(activeTemplate?.template ?? '');
+  const [previewOccasionId, setPreviewOccasionId] = useState(occasions[0]?.id ?? '');
+
+  useEffect(() => {
+    if (activeTemplate) {
+      setTemplateSubject(activeTemplate.subject);
+      setTemplateText(activeTemplate.template);
+    }
   }, [selectedTemplateId, activeTemplate]);
 
-  const visibleOccasions = useMemo(() => {
-    return priorityOnly ? occasions.filter((item) => item.tag === 'Priority') : occasions;
+  const enrichedOccasions = useMemo(() => {
+    return occasions
+      .map((item) => {
+        const parsed = parseNextOccasionDate(item.date);
+        const daysUntil = parsed?.daysUntil ?? null;
+        const stage = parsed ? getTriggerStage(item, parsed.daysUntil, { enable7Day: enable7DayRule, enable3Day: enable3DayRule }) : null;
+        return {
+          ...item,
+          parsedDate: parsed,
+          daysUntil,
+          activeStage: stage,
+        };
+      })
+      .filter((item) => !priorityOnly || item.tag === 'Priority')
+      .sort((a, b) => (a.daysUntil ?? 999) - (b.daysUntil ?? 999));
   }, [occasions, priorityOnly]);
 
-  const saveCurrentTemplate = () => {
-    setTemplates((prev) => prev.map((t) => t.id === selectedTemplateId ? { ...t, template: templateText } : t));
-    notifyModule(`Template "${activeTemplate?.name}" saved successfully`);
+  const previewOccasion = enrichedOccasions.find((o) => o.id === previewOccasionId) ?? enrichedOccasions[0];
+  const previewPerson = previewOccasion?.donorName || previewOccasion?.title || 'Asha Nair';
+  const previewProfile = profiles.find((p) => p.name.toLowerCase() === previewPerson.toLowerCase());
+  const mergedDraftPreview = renderDraftWishText(
+    templateText,
+    previewPerson,
+    previewOccasion?.occasionType || 'Birthday',
+    previewOccasion?.parsedDate?.formattedDate || previewOccasion?.date || 'Upcoming Date',
+    previewProfile?.city || 'Bengaluru',
+  );
+
+  const now = new Date();
+  const currentMonthIndex = now.getMonth();
+  const currentYear = now.getFullYear();
+  const daysInMonth = new Date(currentYear, currentMonthIndex + 1, 0).getDate();
+  const currentMonthLabel = now.toLocaleDateString('en-IN', { month: 'long', year: 'numeric' });
+  const occasionDaysThisMonth = useMemo(() => {
+    const map = new Map<number, string[]>();
+    for (const occ of enrichedOccasions) {
+      if (occ.parsedDate && occ.parsedDate.nextDate.getMonth() === currentMonthIndex && occ.parsedDate.nextDate.getFullYear() === currentYear) {
+        const d = occ.parsedDate.nextDate.getDate();
+        map.set(d, [...(map.get(d) ?? []), occ.donorName || occ.title]);
+      }
+    }
+    return map;
+  }, [enrichedOccasions, currentMonthIndex, currentYear]);
+
+  const saveTemplateWithStatus = (status: 'Draft' | 'Ready') => {
+    setRawTemplates(
+      templates.map((t) =>
+        t.id === activeTemplate.id
+          ? { ...t, status, subject: templateSubject, template: templateText }
+          : t,
+      ),
+    );
+    notifyModule(
+      status === 'Draft'
+        ? `Template "${activeTemplate?.name}" saved as Draft`
+        : `Template "${activeTemplate?.name}" marked Ready`,
+    );
   };
 
   const deleteOccasion = (id: string) => {
     setOccasions((prev) => prev.filter((o) => o.id !== id));
+    setTriggers((prev) => prev.filter((t) => t.occasionId !== id));
     notifyModule('Occasion reminder removed');
   };
+
+  const activeTriggers = triggers.filter((t) => t.draftStatus === 'Draft');
 
   return (
     <div className="flex flex-col gap-5">
       <div className="page-header flex flex-col md:flex-row md:items-center md:justify-between gap-3">
         <div>
-          <h1 className="page-title">Birthday Occasions & Calendar</h1>
-          <p className="page-subtitle">Birthdays, anniversaries, greeting templates, and multi-channel celebration reminders</p>
+          <h1 className="page-title">Birthday Occasions, Draft Templates &amp; Triggers</h1>
+          <p className="page-subtitle">Draft greeting templates with automatic 7-day &amp; 3-day reminder triggers before every occasion</p>
         </div>
-        <button className="btn-primary text-sm" onClick={() => setShowAddOccasion(true)}><Plus size={15} /> Add Occasion</button>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            className="btn-secondary text-sm"
+            onClick={() => {
+              setOccasions(initialOccasionsList);
+              setTriggers([]);
+              notifyModule('Loaded upcoming sample occasions (7-day & 3-day triggers active)');
+            }}
+          >
+            <TimerReset size={14} /> Refresh Triggers
+          </button>
+          <button type="button" className="btn-primary text-sm" onClick={() => setShowAddOccasion(true)}>
+            <Plus size={15} /> Add Occasion
+          </button>
+        </div>
+      </div>
+
+      {/* Automatic Trigger Queue (7 Days Before & 3 Days Before) */}
+      <div className="card border-amber-200/80">
+        <SectionHeader
+          title={`Wish Reminder Triggers (${activeTriggers.length} pending)`}
+          subtitle="Automatically generated 7 days before and 3 days before an occasion so you remember to wish the person"
+          actions={
+            <div className="flex items-center gap-3 text-xs">
+              <label className="flex items-center gap-1.5 cursor-pointer">
+                <input type="checkbox" checked={enable7DayRule} onChange={(e) => setEnable7DayRule(e.target.checked)} className="rounded text-teal-600" />
+                <span>7-day alert</span>
+              </label>
+              <label className="flex items-center gap-1.5 cursor-pointer">
+                <input type="checkbox" checked={enable3DayRule} onChange={(e) => setEnable3DayRule(e.target.checked)} className="rounded text-teal-600" />
+                <span>3-day alert</span>
+              </label>
+            </div>
+          }
+        />
+        <div className="card-body">
+          {triggers.length === 0 ? (
+            <div className="py-4 text-center text-xs text-slate-500">
+              No triggers active yet. Add an occasion within the next 7 days to generate a 7-day or 3-day reminder trigger.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+              {triggers.map((trig) => (
+                <div
+                  key={trig.id}
+                  className={`rounded-xl border p-3.5 space-y-2 ${
+                    trig.draftStatus === 'Wished'
+                      ? 'border-emerald-200 bg-emerald-50/40'
+                      : trig.draftStatus === 'Dismissed'
+                        ? 'border-slate-200 bg-slate-50 opacity-70'
+                        : trig.stage === '3-day' || trig.stage === 'today'
+                          ? 'border-rose-200 bg-rose-50/40'
+                          : 'border-amber-200 bg-amber-50/50'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <StatusBadge
+                        label={trig.stage === 'today' ? 'Today' : trig.stage === '3-day' ? '3 Days Before Trigger' : '7 Days Before Trigger'}
+                        tone={trig.stage === '3-day' || trig.stage === 'today' ? 'red' : 'amber'}
+                      />
+                      <StatusBadge
+                        label={trig.draftStatus}
+                        tone={trig.draftStatus === 'Wished' ? 'green' : trig.draftStatus === 'Dismissed' ? 'gray' : 'blue'}
+                      />
+                    </div>
+                    <span className="text-[11px] font-semibold text-slate-500">{trig.occasionDate}</span>
+                  </div>
+
+                  <div className="text-sm font-bold text-slate-800">{trig.message}</div>
+                  <div className="rounded-lg bg-white border border-slate-200 p-2.5 text-xs text-slate-600 whitespace-pre-line">
+                    {trig.draftWish}
+                  </div>
+
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    <button
+                      type="button"
+                      className="btn-secondary !py-1 text-xs"
+                      onClick={() => {
+                        setEditingTrigger(trig);
+                        setEditingDraftText(trig.draftWish);
+                      }}
+                    >
+                      <FileEdit size={12} /> Edit Draft
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-secondary !py-1 text-xs"
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(trig.draftWish);
+                        notifyModule(`Copied draft wish for ${trig.personName}`);
+                      }}
+                    >
+                      <Copy size={12} /> Copy
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-primary !py-1 text-xs"
+                      onClick={() =>
+                        setSendWishTarget({
+                          occasionId: trig.occasionId,
+                          triggerId: trig.id,
+                          recipientName: trig.personName,
+                          occasionType: trig.occasionType,
+                          occasionDate: trig.occasionDate,
+                          subject: activeTemplate?.subject ?? 'Warm {occasion} Wishes for {name}!',
+                          message: trig.draftWish,
+                        })
+                      }
+                    >
+                      <Send size={12} /> Send Email / WA
+                    </button>
+                    {trig.draftStatus !== 'Wished' && (
+                      <button
+                        type="button"
+                        className="btn-secondary !py-1 text-xs"
+                        onClick={() => {
+                          setTriggers((cur) => cur.map((x) => x.id === trig.id ? { ...x, draftStatus: 'Wished' } : x));
+                          notifyModule(`Wished ${trig.personName} for ${trig.occasionType}!`);
+                        }}
+                      >
+                        <Check size={12} /> Mark Wished
+                      </button>
+                    )}
+                    {trig.draftStatus === 'Draft' && (
+                      <button
+                        type="button"
+                        className="text-xs text-slate-500 hover:text-slate-700 px-2"
+                        onClick={() =>
+                          setTriggers((cur) => cur.map((x) => x.id === trig.id ? { ...x, draftStatus: 'Dismissed' } : x))
+                        }
+                      >
+                        Dismiss
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
 
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
         <div className="card">
-          <SectionHeader title="Upcoming Occasions" subtitle={`Showing ${visibleOccasions.length} events · ${view} view`} actions={
+          <SectionHeader title={`Upcoming Occasions (${enrichedOccasions.length})`} subtitle={`${view} view · sorted by closest occasion`} actions={
             <div className="flex gap-1">
               {(['Month', 'Week', 'List'] as const).map((mode) => (
                 <button key={mode} onClick={() => setView(mode)} className={`rounded-md px-2.5 py-1 text-xs font-semibold ${view === mode ? 'bg-teal-100 text-teal-800' : 'text-slate-500 hover:bg-slate-100'}`}>{mode}</button>
@@ -592,26 +1436,27 @@ export function BirthdayProjectOccasions() {
                 <input type="checkbox" checked={priorityOnly} onChange={(e) => setPriorityOnly(e.target.checked)} className="rounded text-teal-600" />
                 Show Priority only
               </label>
-              <label className="flex items-center gap-2 text-xs text-slate-600">
-                Reminder lead time:
-                <select value={days} onChange={(e) => setDays(e.target.value)} className="form-input !w-auto !py-1 text-xs">
-                  {['1', '3', '7', '14', '30'].map((val) => <option key={val} value={val}>{val} days before</option>)}
-                </select>
-              </label>
+              <span className="text-xs font-semibold text-teal-700">Auto-Triggers: 7 days &amp; 3 days before</span>
             </div>
 
             {view === 'Month' && (
               <div className="mb-4">
+                <div className="text-xs font-bold text-slate-600 mb-2">{currentMonthLabel}</div>
                 <div className="grid grid-cols-7 gap-1 text-center text-[11px] font-bold text-slate-500 mb-1">
                   {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d) => <div key={d} className="p-1">{d}</div>)}
                 </div>
                 <div className="grid grid-cols-7 gap-1 text-center text-xs">
-                  {Array.from({ length: 31 }, (_, i) => i + 1).map((day) => {
-                    const isOcc = [12, 18, 22, 25].includes(day);
+                  {Array.from({ length: daysInMonth }, (_, i) => i + 1).map((day) => {
+                    const names = occasionDaysThisMonth.get(day);
+                    const isOcc = Boolean(names && names.length > 0);
                     return (
-                      <div key={day} className={`rounded-lg p-2.5 ${isOcc ? 'bg-teal-500 text-white font-bold shadow-sm' : 'bg-slate-50 text-slate-700'}`}>
+                      <div
+                        key={day}
+                        title={names ? names.join(', ') : ''}
+                        className={`rounded-lg p-2 ${isOcc ? 'bg-teal-500 text-white font-bold shadow-sm' : 'bg-slate-50 text-slate-700'}`}
+                      >
                         {day}
-                        {isOcc && <div className="text-[9px] font-normal truncate">🎉 Event</div>}
+                        {isOcc && <div className="text-[9px] font-normal truncate">{names?.[0]}</div>}
                       </div>
                     );
                   })}
@@ -620,14 +1465,61 @@ export function BirthdayProjectOccasions() {
             )}
 
             <div className="space-y-3">
-              {visibleOccasions.map((item) => (
-                <div key={item.id} className="flex items-center justify-between rounded-xl border border-slate-200 p-3 hover:bg-slate-50">
+              {enrichedOccasions.map((item) => (
+                <div key={item.id} className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 p-3 hover:bg-slate-50">
                   <div>
                     <div className="font-semibold text-slate-800">{item.title}</div>
-                    <div className="text-xs text-slate-500">Date: {item.date} • Lead: {item.reminderDays ?? days} days • {item.notes}</div>
+                    <div className="text-xs text-slate-500">
+                      {item.donorName ? `${item.donorName} · ` : ''}
+                      Date: {item.parsedDate?.formattedDate ?? item.date}
+                      {item.daysUntil !== null ? ` (${item.daysUntil === 0 ? 'Today!' : `in ${item.daysUntil} day${item.daysUntil === 1 ? '' : 's'}`})` : ''}
+                    </div>
+                    {item.notes && <div className="text-[11px] text-slate-400 mt-0.5">{item.notes}</div>}
                   </div>
-                  <div className="flex items-center gap-2">
-                    <StatusBadge label={item.tag} tone={item.tag === 'Priority' ? 'amber' : 'teal'} />
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {item.activeStage && (
+                      <StatusBadge
+                        label={item.activeStage === 'today' ? 'Today' : item.activeStage === '3-day' ? '3d Trigger' : '7d Trigger'}
+                        tone={item.activeStage === '3-day' || item.activeStage === 'today' ? 'red' : 'amber'}
+                      />
+                    )}
+                    <button
+                      type="button"
+                      className="btn-secondary !py-1 text-[11px]"
+                      onClick={() => {
+                        setPreviewOccasionId(item.id);
+                        notifyModule(`Loaded Draft preview for ${item.donorName || item.title}`);
+                      }}
+                    >
+                      Draft Wish
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-primary !py-1 text-[11px]"
+                      onClick={() => {
+                        const person = item.donorName || item.title;
+                        const occasionDate = item.parsedDate?.formattedDate ?? item.date;
+                        const prof = profiles.find((p) => p.name.toLowerCase() === person.toLowerCase());
+                        const tpl = templates.find((t) => t.category.toLowerCase() === (item.occasionType || 'Birthday').toLowerCase()) ?? activeTemplate ?? templates[0];
+                        setSendWishTarget({
+                          occasionId: item.id,
+                          recipientName: person,
+                          occasionType: item.occasionType || 'Birthday',
+                          occasionDate,
+                          subject: tpl?.subject ?? 'Warm {occasion} Wishes for {name}!',
+                          message: renderDraftWishText(
+                            tpl?.template ?? templateText,
+                            person,
+                            item.occasionType || 'Birthday',
+                            occasionDate,
+                            prof?.city ?? 'Bengaluru',
+                          ),
+                          city: prof?.city ?? 'Bengaluru',
+                        });
+                      }}
+                    >
+                      <Send size={11} /> Send Wish
+                    </button>
                     <button className="text-slate-400 hover:text-rose-600 p-1" onClick={() => deleteOccasion(item.id)}><Trash2 size={13} /></button>
                   </div>
                 </div>
@@ -636,47 +1528,285 @@ export function BirthdayProjectOccasions() {
           </div>
         </div>
 
-        {/* Greeting Template Editor */}
+        {/* Draft Greeting Template Editor */}
         <div className="card">
-          <SectionHeader title="Greeting Template Editor" subtitle="Personalise templates with dynamic merge variables" />
-          <div className="card-body space-y-4">
+          <SectionHeader
+            title="Greeting Template Editor (Draft Form)"
+            subtitle="All greeting templates start in Draft form — edit, preview for any person, and save Draft"
+            actions={
+              <div className="flex items-center gap-2">
+                <StatusBadge label={activeTemplate?.status ?? 'Draft'} tone={activeTemplate?.status === 'Ready' ? 'green' : 'amber'} />
+                <button type="button" className="btn-secondary !py-1 text-xs" onClick={() => setShowNewTemplate(true)}>
+                  <Plus size={12} /> New Draft
+                </button>
+              </div>
+            }
+          />
+          <div className="card-body space-y-3.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="text-xs font-semibold text-slate-600">Select Draft Template</label>
+                <select className="form-input mt-1 text-sm" value={selectedTemplateId} onChange={(e) => setSelectedTemplateId(e.target.value)}>
+                  {templates.map((tpl) => (
+                    <option key={tpl.id} value={tpl.id}>
+                      [{tpl.status}] {tpl.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-slate-600">Preview For Person / Occasion</label>
+                <select className="form-input mt-1 text-sm" value={previewOccasion?.id ?? ''} onChange={(e) => setPreviewOccasionId(e.target.value)}>
+                  {enrichedOccasions.map((occ) => (
+                    <option key={occ.id} value={occ.id}>
+                      {occ.donorName || occ.title} ({occ.parsedDate?.formattedDate ?? occ.date})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
             <div>
-              <label className="text-xs font-semibold text-slate-600">Select Template Category</label>
-              <select className="form-input mt-1 text-sm" value={selectedTemplateId} onChange={(e) => setSelectedTemplateId(e.target.value)}>
-                {templates.map((tpl) => <option key={tpl.id} value={tpl.id}>{tpl.name}</option>)}
-              </select>
+              <label className="text-xs font-semibold text-slate-600">Draft Subject</label>
+              <input className="form-input mt-1 text-sm" value={templateSubject} onChange={(e) => setTemplateSubject(e.target.value)} />
             </div>
 
             <div>
               <div className="flex items-center justify-between mb-1">
-                <span className="text-xs font-semibold text-slate-600">Template Content</span>
-                <span className="text-[11px] text-teal-600 font-medium">Variables: &#123;name&#125;, &#123;occasion&#125;, &#123;city&#125;</span>
+                <span className="text-xs font-semibold text-slate-600">Draft Message Content</span>
+                <span className="text-[11px] text-teal-600 font-medium">Variables: &#123;name&#125;, &#123;occasion&#125;, &#123;date&#125;, &#123;city&#125;</span>
               </div>
-              <textarea className="form-input min-h-[160px] text-sm leading-relaxed" value={templateText} onChange={(e) => setTemplateText(e.target.value)} />
+              <textarea className="form-input min-h-[150px] text-sm leading-relaxed" value={templateText} onChange={(e) => setTemplateText(e.target.value)} />
             </div>
 
-            <div className="rounded-xl bg-teal-50/60 border border-teal-200/60 p-3 text-xs text-teal-900">
-              <span className="font-bold">Live Preview: </span>
-              {templateText.replace(/\{name\}/g, 'Asha Nair').replace(/\{occasion\}/g, 'Birthday').replace(/\{city\}/g, 'Bengaluru')}
+            <div className="rounded-xl bg-teal-50/60 border border-teal-200/60 p-3 text-xs text-teal-900 space-y-1">
+              <div className="flex items-center justify-between">
+                <span className="font-bold">Personalised Draft Preview ({previewPerson}):</span>
+                <button
+                  type="button"
+                  className="inline-flex items-center gap-1 font-semibold text-teal-700 hover:underline"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(mergedDraftPreview);
+                    notifyModule(`Copied Draft wish for ${previewPerson}`);
+                  }}
+                >
+                  <Copy size={11} /> Copy Draft
+                </button>
+              </div>
+              <div className="whitespace-pre-line">{mergedDraftPreview}</div>
             </div>
 
-            <div className="flex items-center justify-between pt-2">
-              <span className="text-xs text-slate-500">Trigger rule: Scheduled {days} days before occasion</span>
-              <button className="btn-primary text-sm" onClick={saveCurrentTemplate}><Wand2 size={15} /> Save Template</button>
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+              <span className="text-xs text-slate-500">Triggers: 7 days &amp; 3 days before occasion</span>
+              <div className="flex flex-wrap gap-2">
+                <button type="button" className="btn-secondary text-sm" onClick={() => saveTemplateWithStatus('Draft')}>
+                  <FileEdit size={14} /> Save as Draft
+                </button>
+                <button type="button" className="btn-secondary text-sm" onClick={() => saveTemplateWithStatus('Ready')}>
+                  <Wand2 size={14} /> Mark Ready
+                </button>
+                <button
+                  type="button"
+                  className="btn-primary text-sm"
+                  onClick={() =>
+                    setSendWishTarget({
+                      occasionId: previewOccasion?.id,
+                      recipientName: previewPerson,
+                      occasionType: previewOccasion?.occasionType || 'Birthday',
+                      occasionDate: previewOccasion?.parsedDate?.formattedDate || previewOccasion?.date || 'Upcoming Date',
+                      subject: templateSubject,
+                      message: mergedDraftPreview,
+                      city: previewProfile?.city || 'Bengaluru',
+                    })
+                  }
+                >
+                  <Send size={14} /> Send Email / WA
+                </button>
+              </div>
             </div>
           </div>
         </div>
       </div>
 
+      {/* Sent Wishes Log (Email & WhatsApp) */}
+      <div className="card">
+        <SectionHeader
+          title={`Sent Donor Occasion Wishes (${wishLogs.length})`}
+          subtitle="Email & WhatsApp delivery history stored in PostgreSQL"
+          actions={
+            <button type="button" className="btn-secondary !py-1 text-xs" onClick={loadWishLogs}>
+              Refresh Log
+            </button>
+          }
+        />
+        <div className="card-body">
+          {wishLogs.length === 0 ? (
+            <div className="rounded-xl bg-slate-50 border border-slate-200/70 p-4 text-center text-xs text-slate-500">
+              No occasion wishes have been sent via Email or WhatsApp yet. Click <strong>Send Email / WA</strong> on any trigger or occasion above.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b text-[11px] uppercase tracking-wider text-slate-500">
+                  <tr>
+                    <th className="py-2 pr-3">Recipient</th>
+                    <th className="py-2 pr-3">Occasion</th>
+                    <th className="py-2 pr-3">Channel</th>
+                    <th className="py-2 pr-3">Contact</th>
+                    <th className="py-2 pr-3">Status</th>
+                    <th className="py-2">Notes / Time</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {wishLogs.map((log) => (
+                    <tr key={log.id} className="hover:bg-slate-50/70">
+                      <td className="py-2 pr-3 font-semibold text-slate-800">{log.recipientName}</td>
+                      <td className="py-2 pr-3 text-slate-600">
+                        {log.occasionType} · <span className="text-slate-400">{log.occasionDate}</span>
+                      </td>
+                      <td className="py-2 pr-3">
+                        <StatusBadge label={log.channel} tone={log.channel === 'Email' ? 'blue' : 'green'} />
+                      </td>
+                      <td className="py-2 pr-3 text-slate-600">
+                        {log.channel === 'Email' ? log.recipientEmail || '—' : log.recipientPhone || '—'}
+                      </td>
+                      <td className="py-2 pr-3">
+                        <StatusBadge
+                          label={log.status}
+                          tone={log.status === 'Sent' ? 'green' : log.status === 'Skipped' ? 'amber' : 'red'}
+                        />
+                      </td>
+                      <td className="py-2 text-slate-500 max-w-xs truncate" title={log.errorMessage || log.sentAt || ''}>
+                        {log.errorMessage ? log.errorMessage : log.sentAt ? new Date(log.sentAt).toLocaleString() : '—'}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {sendWishTarget && (
+        <SendBirthdayWishDialog
+          target={sendWishTarget}
+          donors={donors}
+          profiles={profiles}
+          onClose={() => setSendWishTarget(null)}
+          onSuccess={(res) => {
+            if (Array.isArray(res.logs) && res.logs.length > 0) {
+              setWishLogs((cur) => [...res.logs, ...cur].slice(0, 25));
+            } else {
+              loadWishLogs();
+            }
+            if (res.anySent && sendWishTarget.triggerId) {
+              setTriggers((cur) =>
+                cur.map((x) => (x.id === sendWishTarget.triggerId ? { ...x, draftStatus: 'Wished' } : x)),
+              );
+              notifyModule(`Sent occasion wish to ${sendWishTarget.recipientName}`);
+            }
+          }}
+        />
+      )}
+
+      {editingTrigger && (
+        <Dialog title={`Edit Draft Wish for ${editingTrigger.personName}`} onClose={() => setEditingTrigger(null)}>
+          <div className="space-y-3">
+            <div className="rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-xs text-amber-900">
+              {editingTrigger.message}
+            </div>
+            <label className="form-label">
+              Personalised Draft Message
+              <textarea
+                className="form-input mt-1 min-h-[160px] text-sm"
+                value={editingDraftText}
+                onChange={(e) => setEditingDraftText(e.target.value)}
+              />
+            </label>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                className="btn-secondary text-sm"
+                onClick={() => {
+                  setTriggers((cur) =>
+                    cur.map((t) => (t.id === editingTrigger.id ? { ...t, draftWish: editingDraftText, draftStatus: 'Draft' } : t)),
+                  );
+                  notifyModule(`Saved Draft wish for ${editingTrigger.personName}`);
+                  setEditingTrigger(null);
+                }}
+              >
+                Save Draft
+              </button>
+              <button
+                type="button"
+                className="btn-primary text-sm"
+                onClick={() => {
+                  setTriggers((cur) =>
+                    cur.map((t) => (t.id === editingTrigger.id ? { ...t, draftWish: editingDraftText, draftStatus: 'Wished' } : t)),
+                  );
+                  notifyModule(`Wished ${editingTrigger.personName}!`);
+                  setEditingTrigger(null);
+                }}
+              >
+                <Check size={14} /> Save &amp; Mark Wished
+              </button>
+            </div>
+          </div>
+        </Dialog>
+      )}
+
+      {showNewTemplate && (
+        <Dialog title="Create New Draft Greeting Template" onClose={() => setShowNewTemplate(false)}>
+          <form
+            className="space-y-3"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const form = new FormData(e.currentTarget);
+              const name = String(form.get('name') ?? '').trim();
+              const category = String(form.get('category') ?? 'Birthday');
+              const subject = String(form.get('subject') ?? '').trim();
+              const template = String(form.get('template') ?? '').trim();
+              if (!name || !template) return;
+              const newTpl: GreetingTemplateItem = {
+                id: `tpl-${Date.now()}`,
+                name,
+                category,
+                status: 'Draft',
+                subject: subject || `[Draft] Warm ${category} Wishes!`,
+                template,
+              };
+              setRawTemplates([...templates, newTpl]);
+              setSelectedTemplateId(newTpl.id);
+              setShowNewTemplate(false);
+              notifyModule(`Created new Draft template "${name}"`);
+            }}
+          >
+            <label className="form-label">Template Name<input required name="name" className="form-input mt-1" placeholder="e.g. Donor Birthday Draft" /></label>
+            <label className="form-label">Category
+              <select name="category" className="form-input mt-1">
+                {['Birthday', 'Anniversary', 'Foundation Day', 'Volunteer Day', 'Gratitude'].map((c) => <option key={c}>{c}</option>)}
+              </select>
+            </label>
+            <label className="form-label">Draft Subject<input name="subject" className="form-input mt-1" defaultValue="[Draft] Happy {occasion} from Hope Foundation!" /></label>
+            <label className="form-label">Draft Body<textarea required name="template" className="form-input mt-1 min-h-[120px]" defaultValue="Dear {name},&#10;&#10;Wishing you a very Happy {occasion} on {date}! Thank you for supporting our mission.&#10;&#10;Warm regards,&#10;Hope Foundation Team" /></label>
+            <button type="submit" className="btn-primary w-full justify-center"><Plus size={14} /> Save Draft Template</button>
+          </form>
+        </Dialog>
+      )}
+
       {showAddOccasion && (
-        <Dialog title="Add Occasion Reminder" onClose={() => setShowAddOccasion(false)}>
+        <Dialog title="Add Occasion (Auto 7-Day & 3-Day Triggers)" onClose={() => { setShowAddOccasion(false); setNewOccasionDonorId(''); setNewOccasionDonorName(''); }}>
           <form className="space-y-3" onSubmit={(e) => {
             e.preventDefault();
             const form = new FormData(e.currentTarget);
             const title = String(form.get('title') ?? '').trim();
             const donorName = String(form.get('donorName') ?? '').trim();
             const date = String(form.get('date') ?? '');
-            const tag = String(form.get('tag') ?? 'Priority') as any;
+            const tag = String(form.get('tag') ?? 'Priority') as OccasionItem['tag'];
+            const occasionType = String(form.get('occasionType') ?? 'Birthday') as OccasionItem['occasionType'];
+            const trigger7Days = form.get('trigger7Days') === 'on';
+            const trigger3Days = form.get('trigger3Days') === 'on';
             const notes = String(form.get('notes') ?? '');
             if (!title || !date) return;
             const newOcc: OccasionItem = {
@@ -685,23 +1815,66 @@ export function BirthdayProjectOccasions() {
               donorName,
               date,
               tag,
+              occasionType,
+              reminderDays: trigger3Days ? 3 : 7,
+              trigger7Days,
+              trigger3Days,
               notes,
-              reminderDays: Number(days),
             };
             setOccasions((cur) => [newOcc, ...cur]);
             setShowAddOccasion(false);
-            notifyModule(`Occasion reminder "${title}" added`);
+            setNewOccasionDonorId('');
+            setNewOccasionDonorName('');
+            notifyModule(`Occasion "${title}" saved with automatic wish triggers`);
           }}>
-            <label className="form-label">Occasion Title<input required name="title" className="form-input mt-1" placeholder="e.g. Meera Raman 50th Birthday Celebration" /></label>
+            {donors.length > 0 && (
+              <label className="form-label">Select Registered Donor (Optional)
+                <select
+                  className="form-input mt-1 text-sm"
+                  value={newOccasionDonorId}
+                  onChange={(e) => {
+                    const id = e.target.value;
+                    setNewOccasionDonorId(id);
+                    const picked = donors.find((d) => d.id === id);
+                    if (picked) setNewOccasionDonorName(picked.displayName);
+                  }}
+                >
+                  <option value="">-- Enter custom person name below --</option>
+                  {donors.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.displayName} {d.email ? `(${d.email})` : ''}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            <label className="form-label">Occasion Title<input required name="title" className="form-input mt-1" placeholder="e.g. Meera Raman Birthday" /></label>
             <div className="grid grid-cols-2 gap-3">
-              <label className="form-label">Donor / Contact Name<input required name="donorName" className="form-input mt-1" placeholder="e.g. Meera Raman" /></label>
-              <label className="form-label">Occasion Date<input required name="date" className="form-input mt-1" placeholder="e.g. 28 Oct" /></label>
+              <label className="form-label">Person / Contact Name<input required name="donorName" className="form-input mt-1" placeholder="e.g. Meera Raman" value={newOccasionDonorName} onChange={(e) => setNewOccasionDonorName(e.target.value)} /></label>
+              <label className="form-label">Occasion Date<input required type="date" name="date" className="form-input mt-1" defaultValue={initialOccasionsList[1]?.date ?? ''} /></label>
             </div>
             <div className="grid grid-cols-2 gap-3">
-              <label className="form-label">Category / Priority<select name="tag" className="form-input mt-1">{['Priority', 'Campaign', 'Corporate', 'Individual'].map((t) => <option key={t}>{t}</option>)}</select></label>
-              <label className="form-label">Notes<input name="notes" className="form-input mt-1" placeholder="e.g. Arrange personalized card & call" /></label>
+              <label className="form-label">Occasion Type
+                <select name="occasionType" className="form-input mt-1">
+                  {['Birthday', 'Anniversary', 'Foundation Day', 'Volunteer Day', 'Appreciation'].map((t) => <option key={t}>{t}</option>)}
+                </select>
+              </label>
+              <label className="form-label">Priority / Tag
+                <select name="tag" className="form-input mt-1">{['Priority', 'Campaign', 'Corporate', 'Individual'].map((t) => <option key={t}>{t}</option>)}</select>
+              </label>
             </div>
-            <button type="submit" className="btn-primary w-full justify-center"><Plus size={15} /> Save Occasion</button>
+            <div className="flex flex-wrap gap-4 rounded-lg bg-slate-50 p-3 text-xs text-slate-700">
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input type="checkbox" name="trigger7Days" defaultChecked className="rounded text-teal-600" />
+                <span>Trigger reminder <strong>7 days before</strong></span>
+              </label>
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input type="checkbox" name="trigger3Days" defaultChecked className="rounded text-teal-600" />
+                <span>Trigger reminder <strong>3 days before</strong></span>
+              </label>
+            </div>
+            <label className="form-label">Notes<input name="notes" className="form-input mt-1" placeholder="e.g. Arrange personalized draft card & call" /></label>
+            <button type="submit" className="btn-primary w-full justify-center"><Plus size={15} /> Save Occasion &amp; Triggers</button>
           </form>
         </Dialog>
       )}

@@ -16,6 +16,7 @@ from app.config import settings
 from app.dependencies import DbSession
 from app.limiter import limiter
 from app.api.donors import router as donors_router
+from app.api.birthday_wishes import router as birthday_wishes_router
 from app.api.dashboard import router as dashboard_router
 from app.api.events import router as events_router
 from app.api.people import router as people_router
@@ -83,6 +84,7 @@ app.include_router(proposals_router)
 app.include_router(projects_router)
 app.include_router(beneficiaries_router)
 app.include_router(donors_router)
+app.include_router(birthday_wishes_router)
 app.include_router(events_router)
 app.include_router(people_router)
 app.include_router(people_workspace_router)

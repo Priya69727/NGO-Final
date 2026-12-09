@@ -41,7 +41,33 @@ export interface OccasionItem {
   tag: 'Priority' | 'Campaign' | 'Corporate' | 'Individual';
   occasionType?: 'Birthday' | 'Anniversary' | 'Foundation Day' | 'Volunteer Day' | 'Appreciation';
   reminderDays?: number;
+  trigger7Days?: boolean;
+  trigger3Days?: boolean;
   notes?: string;
+}
+
+export interface GreetingTemplateItem {
+  id: string;
+  name: string;
+  category: string;
+  status: 'Draft' | 'Ready';
+  subject: string;
+  template: string;
+}
+
+export interface OccasionTriggerRecord {
+  id: string;
+  occasionId: string;
+  personName: string;
+  occasionTitle: string;
+  occasionType: string;
+  occasionDate: string;
+  daysLeft: number;
+  stage: '7-day' | '3-day' | 'today';
+  message: string;
+  draftWish: string;
+  draftStatus: 'Draft' | 'Wished' | 'Dismissed';
+  triggeredAt: string;
 }
 
 export interface BirthdayTaskItem {
@@ -120,11 +146,20 @@ export const birthdayProfiles: BirthdayProfileItem[] = [
   { id: 4, name: 'Uday Foundation', relation: 'Partner', interest: 'School nutrition & sanitation', status: 'Active', nextAction: 'Occasion reminder & calendar', city: 'Nagpur', birthDate: '2016-10-25', phone: '+91 98900 66778', email: 'director@udayfoundation.org', notes: 'Partner anniversary celebration.' },
 ];
 
+function _isoDaysFromToday(offsetDays: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() + offsetDays);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
 export const initialOccasionsList: OccasionItem[] = [
-  { id: 'OCC-1', title: 'Rajesh Kumar birthday celebration', donorName: 'Rajesh Kumar', date: '12 Oct', tag: 'Priority', occasionType: 'Birthday', reminderDays: 7, notes: 'Deliver personalized handwritten card.' },
-  { id: 'OCC-2', title: 'Lakshmi & Co. Foundation Day', donorName: 'Lakshmi & Co.', date: '18 Oct', tag: 'Corporate', occasionType: 'Foundation Day', reminderDays: 5, notes: 'Deliver annual CSR impact packet.' },
-  { id: 'OCC-3', title: 'Shailja Verma volunteer anniversary', donorName: 'Shailja Verma', date: '22 Oct', tag: 'Campaign', occasionType: 'Volunteer Day', reminderDays: 3, notes: 'Share community volunteer photo collage.' },
-  { id: 'OCC-4', title: 'Uday Foundation partnership celebration', donorName: 'Uday Foundation', date: '25 Oct', tag: 'Priority', occasionType: 'Anniversary', reminderDays: 7, notes: 'Leadership call from Managing Trustee.' },
+  { id: 'OCC-1', title: 'Rajesh Kumar birthday celebration', donorName: 'Rajesh Kumar', date: _isoDaysFromToday(7), tag: 'Priority', occasionType: 'Birthday', reminderDays: 7, trigger7Days: true, trigger3Days: true, notes: 'Deliver personalized handwritten card.' },
+  { id: 'OCC-2', title: 'Shailja Verma birthday & volunteer milestone', donorName: 'Shailja Verma', date: _isoDaysFromToday(3), tag: 'Priority', occasionType: 'Birthday', reminderDays: 3, trigger7Days: true, trigger3Days: true, notes: 'Prepare birthday wish draft & share photo collage.' },
+  { id: 'OCC-3', title: 'Lakshmi & Co. Foundation Day', donorName: 'Lakshmi & Co.', date: _isoDaysFromToday(14), tag: 'Corporate', occasionType: 'Foundation Day', reminderDays: 7, trigger7Days: true, trigger3Days: true, notes: 'Deliver annual CSR impact packet.' },
+  { id: 'OCC-4', title: 'Uday Foundation partnership celebration', donorName: 'Uday Foundation', date: _isoDaysFromToday(22), tag: 'Individual', occasionType: 'Anniversary', reminderDays: 7, trigger7Days: true, trigger3Days: true, notes: 'Leadership call from Managing Trustee.' },
 ];
 
 export const initialDepartmentTasks: DepartmentWorkspaceTask[] = [
@@ -258,29 +293,37 @@ export const rolePermissions = [
   { role: 'Member', routes: 'Access pending verification page only', actions: 'Awaiting admin approval for team assignment', data: 'No donor or financial records access' },
 ];
 
-export const greetingTemplates = [
+export const greetingTemplates: GreetingTemplateItem[] = [
   {
     id: 'tpl-bday-ind',
     name: 'Birthday – Individual Supporter',
     category: 'Birthday',
-    template: 'Dear {name}, Wishing you a very Happy Birthday from all of us at Hope Foundation! On your special day, we celebrate the hope and kindness you bring to children and families across our communities. May this year bring you boundless joy and good health.',
+    status: 'Draft',
+    subject: '[Draft] Warm Birthday Wishes from Hope Foundation!',
+    template: 'Dear {name},\n\nWishing you a very Happy {occasion} ({date}) from all of us at Hope Foundation! On your special day, we celebrate the hope and kindness you bring to children and families across our communities in {city}. May this year bring you boundless joy and good health.\n\nWarm regards,\nHope Foundation Team',
   },
   {
     id: 'tpl-anniv-corp',
     name: 'Corporate Milestone / Foundation Day',
     category: 'Anniversary',
-    template: 'Dear Team {name}, Heartiest congratulations on your anniversary milestone! We deeply value our partnership and the transformative social impact we achieve together through your generous CSR backing.',
+    status: 'Draft',
+    subject: '[Draft] Celebrating Your Milestone Anniversary!',
+    template: 'Dear Team {name},\n\nHeartiest congratulations on your {occasion} milestone on {date}! We deeply value our partnership and the transformative social impact we achieve together through your generous backing.\n\nWarm regards,\nHope Foundation Team',
   },
   {
     id: 'tpl-grat-festive',
     name: 'Gratitude & Festive Greetings',
     category: 'Gratitude',
-    template: 'Warm greetings {name}! As we celebrate this joyous season, we pause to extend our deepest gratitude for your enduring faith in our mission. Because of your support, thousands find light and opportunity.',
+    status: 'Draft',
+    subject: '[Draft] Heartfelt Wishes from Hope Foundation',
+    template: 'Warm greetings {name}!\n\nOn {date}, as we mark {occasion}, we pause to extend our deepest gratitude for your enduring faith in our mission. Because of your support, thousands find light and opportunity.\n\nWarm regards,\nHope Foundation Team',
   },
   {
     id: 'tpl-volunteer-milestone',
     name: 'Volunteer Appreciation Day',
     category: 'Milestone',
-    template: 'Dear {name}, On this celebration of service, thank you for sharing your time, passion, and spirit with our children. You are the beating heart of our ground outreach.',
+    status: 'Draft',
+    subject: '[Draft] Happy {occasion} & Thank You for Serving!',
+    template: 'Dear {name},\n\nOn {date} ({occasion}), thank you for sharing your time, passion, and spirit with our children in {city}. You are the beating heart of our ground outreach.\n\nWarm regards,\nHope Foundation Team',
   },
 ];
