@@ -1,4 +1,7 @@
+import asyncio
 import logging
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -19,7 +22,7 @@ from app.api.donors import router as donors_router
 from app.api.birthday_wishes import router as birthday_wishes_router
 from app.api.dashboard import router as dashboard_router
 from app.api.events import router as events_router
-from app.api.people import router as people_router
+from app.api.people import ATTENDANCE_TIMEZONE, mark_staff_absences_for_day, router as people_router
 from app.api.people_workspace import router as people_workspace_router
 from app.api.community import router as community_router
 from app.api.portal import router as portal_router
@@ -27,12 +30,47 @@ from app.api.projects import router as projects_router
 from app.api.proposals import router as proposals_router
 from app.api.reports import router as reports_router
 from app.api.department_tracking import router as department_tracking_router
+from app.database import SessionLocal
 
 logger = logging.getLogger(__name__)
+
+
+async def _attendance_absence_scheduler() -> None:
+    processed_day = None
+    while True:
+        day = datetime.now(timezone.utc).astimezone(ATTENDANCE_TIMEZONE).date() - timedelta(days=1)
+        if day != processed_day:
+            try:
+                with SessionLocal() as db:
+                    inserted = mark_staff_absences_for_day(db, day)
+            except (SQLAlchemyError, HTTPException):
+                logger.exception("Could not finalize employee attendance for %s", day)
+            else:
+                logger.info("Finalized employee attendance for %s; marked %d absent", day, inserted)
+                processed_day = day
+        await asyncio.sleep(60)
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    task = None
+    if not settings.database_url.endswith(":memory:"):
+        task = asyncio.create_task(_attendance_absence_scheduler())
+    try:
+        yield
+    finally:
+        if task:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+
 
 app = FastAPI(
     title="Hope Foundation NGO Management API",
     version="1.0.0",
+    lifespan=lifespan,
     docs_url=None if settings.environment == "production" else "/docs",
     redoc_url=None if settings.environment == "production" else "/redoc",
     openapi_url=None if settings.environment == "production" else "/openapi.json",

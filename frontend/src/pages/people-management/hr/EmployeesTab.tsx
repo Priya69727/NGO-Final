@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { Plus, Eye, Edit3, CheckCircle2, AlertCircle, RefreshCw, DollarSign, Calendar, Award, X, Download } from 'lucide-react';
 import { Avatar, DataTable, DetailDrawer, FilterBar, InfoGrid, Modal, PhoneField, SectionTitle, SelectField, StatusBadge, SubTabs, TextField, ACCENT, type Column } from '../../../components/people';
-import { peopleApi, type StaffProfile, type Department, type StaffLeaveApplication, type StaffPerformanceReview, type StaffPayrollRecord } from '../../../services/peopleApi';
+import LeaveBalanceSummary from '../../../components/people/LeaveBalanceSummary';
+import { peopleApi, type EmployeeLeaveBalances, type StaffProfile, type Department, type StaffAttendanceRecord, type StaffLeaveApplication, type StaffPerformanceReview, type StaffPayrollRecord } from '../../../services/peopleApi';
 import { getIndianNationalHolidays } from '../../../data/nationalHolidays';
 import { isValidEmail } from '../../../lib/validation';
 import { openEmployeeDocumentInNewTab, printEmployeeReport } from '../../../lib/employeeReport';
@@ -13,7 +14,7 @@ interface Props {
   onRefreshStats?: () => void;
 }
 
-const SUB_TABS = ['Personal Details', 'Employment Info', 'Qualifications', 'Documents & Banking', 'Leave History', 'Performance', 'Salary & Payroll'];
+const SUB_TABS = ['Personal Details', 'Employment Info', 'Qualifications', 'Documents & Banking', 'Leave History', 'Attendance History', 'Performance', 'Salary & Payroll'];
 const EMPLOYEE_DOCUMENT_ACCEPT = '.pdf,.png,.jpg,.jpeg,.jpe,.jfif,.webp,.gif,.bmp,.dib,.tif,.tiff,.avif,.heic,.heif,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.odt,.ods,.odp,.rtf,.txt,.csv';
 
 type EmployeeDocumentField = 'aadhaarCardUrl' | 'panCardUrl' | 'resumeUrl' | 'otherDocuments';
@@ -65,6 +66,34 @@ const blankForm = {
   branchDetails: '',
 };
 
+function countWorkingLeaveDays(startsOn: string, endsOn: string) {
+  const cursor = new Date(`${startsOn}T00:00:00Z`);
+  const end = new Date(`${endsOn}T00:00:00Z`);
+  if (Number.isNaN(cursor.getTime()) || Number.isNaN(end.getTime()) || cursor > end) return 0;
+
+  const holidays = new Set<string>();
+  for (let year = cursor.getUTCFullYear(); year <= end.getUTCFullYear(); year += 1) {
+    for (const holiday of getIndianNationalHolidays(year)) holidays.add(holiday.date);
+  }
+
+  let count = 0;
+  while (cursor <= end) {
+    if (cursor.getUTCDay() !== 0 && !holidays.has(cursor.toISOString().slice(0, 10))) count += 1;
+    cursor.setUTCDate(cursor.getUTCDate() + 1);
+  }
+  return count;
+}
+
+function formatAttendanceTime(value?: string | null) {
+  return value
+    ? new Intl.DateTimeFormat('en-IN', {
+        timeZone: 'Asia/Kolkata',
+        hour: '2-digit',
+        minute: '2-digit',
+      }).format(new Date(value))
+    : '—';
+}
+
 export default function EmployeesTab({ departments, addOpen = false, setAddOpen, onRefreshStats }: Props) {
   const [employees, setEmployees] = useState<StaffProfile[]>([]);
   const [loading, setLoading] = useState(true);
@@ -81,6 +110,8 @@ export default function EmployeesTab({ departments, addOpen = false, setAddOpen,
 
   // Drawer-loaded sub-records
   const [staffLeaves, setStaffLeaves] = useState<StaffLeaveApplication[]>([]);
+  const [staffLeaveBalances, setStaffLeaveBalances] = useState<EmployeeLeaveBalances | null>(null);
+  const [staffAttendance, setStaffAttendance] = useState<StaffAttendanceRecord[]>([]);
   const [staffPerformance, setStaffPerformance] = useState<StaffPerformanceReview[]>([]);
   const [staffPayroll, setStaffPayroll] = useState<StaffPayrollRecord[]>([]);
   const [subLoading, setSubLoading] = useState(false);
@@ -288,16 +319,22 @@ export default function EmployeesTab({ departments, addOpen = false, setAddOpen,
     setSubLoading(true);
     setSubError('');
     setStaffLeaves([]);
+    setStaffLeaveBalances(null);
+    setStaffAttendance([]);
     setStaffPerformance([]);
     setStaffPayroll([]);
     try {
-      const [leavesRes, perfRes, payrollRes] = await Promise.all([
+      const [leavesRes, attendanceRes, perfRes, payrollRes, leaveBalances] = await Promise.all([
         peopleApi.getStaffLeaves({ staffId: staff.id }),
+        peopleApi.getStaffAttendance({ staffId: staff.id }),
         peopleApi.getStaffPerformance({ staffId: staff.id }),
         peopleApi.getStaffPayroll({ staffId: staff.id }),
+        peopleApi.getStaffLeaveBalances(staff.id),
       ]);
       if (requestId !== detailRequestId.current) return;
       setStaffLeaves(leavesRes.items);
+      setStaffLeaveBalances(leaveBalances);
+      setStaffAttendance(attendanceRes.items.filter(record => record.staffId === staff.id));
       setStaffPerformance(perfRes.items);
       setStaffPayroll(payrollRes.items);
     } catch (err) {
@@ -309,7 +346,7 @@ export default function EmployeesTab({ departments, addOpen = false, setAddOpen,
     }
   };
 
-  // When an employee is selected, fetch their leaves, performance reviews, and payroll history.
+  // When an employee is selected, fetch their attendance, leave, performance, and payroll history.
   const openDetail = (staff: StaffProfile) => {
     setSelectedStaff(staff);
     setDetailOpen(true);
@@ -523,6 +560,11 @@ export default function EmployeesTab({ departments, addOpen = false, setAddOpen,
     const matchStatus = statusFilter === 'All' || e.status === statusFilter;
     return matchSearch && matchDept && matchStatus;
   });
+  const selectedStaffAttendance = selectedStaff
+    ? staffAttendance
+      .filter(record => record.staffId === selectedStaff.id)
+      .sort((left, right) => right.attendanceDate.localeCompare(left.attendanceDate))
+    : [];
 
   const columns: Column<StaffProfile>[] = [
     {
@@ -1007,16 +1049,10 @@ export default function EmployeesTab({ departments, addOpen = false, setAddOpen,
                 const used = staffLeaves
                   .filter(leave => leave.staffId === selectedStaff.id && leave.status === 'Approved')
                   .reduce((sum, leave) => {
-                    let count = 0;
-                    let cursor = new Date(`${leave.startsOn}T00:00:00`);
-                    const end = new Date(`${leave.endsOn}T00:00:00`);
-                    while (cursor <= end) {
-                      const iso = cursor.toISOString().slice(0, 10);
-                      const holidays = getIndianNationalHolidays(cursor.getFullYear()).map(item => item.date);
-                      if (cursor.getDay() !== 0 && !holidays.includes(iso)) count += 1;
-                      cursor = new Date(cursor.getTime() + 24 * 60 * 60 * 1000);
-                    }
-                    return sum + count;
+                    const days = leave.daysCount;
+                    return sum + (typeof days === 'number' && Number.isFinite(days)
+                      ? days
+                      : countWorkingLeaveDays(leave.startsOn, leave.endsOn));
                   }, 0);
                 return <InfoGrid
                   items={[
@@ -1130,10 +1166,12 @@ export default function EmployeesTab({ departments, addOpen = false, setAddOpen,
 
             {subTab === 'Leave History' && (
               <div className="flex flex-col gap-3">
+                <LeaveBalanceSummary balances={staffLeaveBalances} loading={subLoading} />
                 <div className="flex items-center justify-between">
-                  <SectionTitle>Recorded Leaves ({staffLeaves.length})</SectionTitle>
+                  <SectionTitle>Leave Requests ({staffLeaves.length})</SectionTitle>
                   {subLoading && <RefreshCw size={13} className="animate-spin text-teal-600" />}
                 </div>
+                <p className="text-xs text-slate-500">Approved leave requests count toward Total Leaves Taken. Attendance records are listed separately.</p>
                 {staffLeaves.length > 0 ? (
                   <div className="flex flex-col gap-2">
                     {staffLeaves.map(leave => (
@@ -1155,6 +1193,58 @@ export default function EmployeesTab({ departments, addOpen = false, setAddOpen,
                   </div>
                 ) : (
                   <p className="text-sm text-slate-500">No leave requests found for this employee.</p>
+                )}
+              </div>
+            )}
+
+            {subTab === 'Attendance History' && (
+              <div className="flex flex-col gap-3">
+                <div className="flex items-center justify-between gap-3">
+                  <SectionTitle>Attendance Records ({selectedStaffAttendance.length})</SectionTitle>
+                  <button
+                    type="button"
+                    disabled={subLoading}
+                    onClick={() => void loadStaffHistory(selectedStaff)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+                  >
+                    <RefreshCw size={12} className={subLoading ? 'animate-spin' : ''} /> Refresh
+                  </button>
+                </div>
+                {subLoading ? (
+                  <p role="status" className="text-sm text-slate-500">Loading attendance history…</p>
+                ) : selectedStaffAttendance.length > 0 ? (
+                  <div className="flex flex-col gap-2">
+                    {selectedStaffAttendance.map(record => {
+                      const checkInMap = record.checkInLatitude != null && record.checkInLongitude != null
+                        ? `https://maps.google.com/?q=${record.checkInLatitude},${record.checkInLongitude}`
+                        : undefined;
+                      const checkOutMap = record.checkOutLatitude != null && record.checkOutLongitude != null
+                        ? `https://maps.google.com/?q=${record.checkOutLatitude},${record.checkOutLongitude}`
+                        : undefined;
+                      return (
+                        <div key={record.id} className="rounded-lg border border-slate-100 bg-slate-50 p-3 text-xs">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-semibold text-slate-800">{record.attendanceDate}</span>
+                            <StatusBadge status={record.status} />
+                          </div>
+                          <div className="mt-2 grid gap-1 text-slate-600 sm:grid-cols-2">
+                            <span>Shift: {record.attendanceMode || 'Office'}</span>
+                            <span>Hours: {record.hoursWorked == null ? '—' : Number(record.hoursWorked).toFixed(2)}</span>
+                            <span>Check-in: {formatAttendanceTime(record.checkIn)}</span>
+                            <span>Check-out: {formatAttendanceTime(record.checkOut)}</span>
+                          </div>
+                          {(checkInMap || checkOutMap) && (
+                            <div className="mt-2 flex flex-wrap gap-3">
+                              {checkInMap && <a href={checkInMap} target="_blank" rel="noreferrer" className="font-semibold text-teal-700 hover:underline">Check-in GPS</a>}
+                              {checkOutMap && <a href={checkOutMap} target="_blank" rel="noreferrer" className="font-semibold text-teal-700 hover:underline">Check-out GPS</a>}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <p className="text-sm text-slate-500">No attendance records found for this employee.</p>
                 )}
               </div>
             )}

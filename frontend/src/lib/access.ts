@@ -3,7 +3,7 @@ import type { AuthUser } from '../context/AuthContext';
 export type AppRole = AuthUser['role'];
 
 const OPS: AppRole[] = ['Admin', 'Project Manager', 'Staff'];
-const PEOPLE_MANAGERS: AppRole[] = ['Admin', 'Project Manager', 'Staff', 'HR'];
+const PEOPLE_MANAGERS: AppRole[] = ['HR'];
 
 /**
  * Route access matrix (longest matching prefix wins).

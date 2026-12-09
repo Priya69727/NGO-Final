@@ -61,14 +61,17 @@ export default function MyAttendancePage({ embedded = false }: { embedded?: bool
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [showDailyAttendance, setShowDailyAttendance] = useState(false);
   const [gpsError, setGpsError] = useState('');
   const [gps, setGps] = useState<GpsPoint | null>(null);
-  const [mode, setMode] = useState<'Office' | 'Field Visit'>('Office');
+  const [mode, setMode] = useState<'Office' | 'Field Visit' | 'Hybrid'>('Office');
+  const [hybridShiftType, setHybridShiftType] = useState<'Office' | 'Field Visit'>('Office');
   const [clientOrganization, setClientOrganization] = useState('');
   const [visitPurpose, setVisitPurpose] = useState('');
   const [dailyReport, setDailyReport] = useState('');
   const [photo, setPhoto] = useState<File | null>(null);
   const [photoPreview, setPhotoPreview] = useState('');
+  const selectedMode = mode === 'Hybrid' ? hybridShiftType : mode;
 
   const loadAttendance = useCallback(async () => {
     setLoading(true);
@@ -108,11 +111,12 @@ export default function MyAttendancePage({ embedded = false }: { embedded?: bool
 
   const handleCheckIn = async () => {
     setError('');
-    if (mode === 'Field Visit' && !gps) {
+    const includesFieldVisit = selectedMode === 'Field Visit';
+    if (!gps) {
       setError('Capture your current GPS location before checking in.');
       return;
     }
-    if (mode === 'Field Visit') {
+    if (includesFieldVisit) {
       if (!clientOrganization.trim() || !visitPurpose.trim() || !dailyReport.trim()) {
         setError('Complete the client/organization, visit purpose, and daily report for a field visit.');
         return;
@@ -133,18 +137,17 @@ export default function MyAttendancePage({ embedded = false }: { embedded?: bool
 
     setBusy(true);
     try {
-      const upload = mode === 'Field Visit' && photo
+      const upload = includesFieldVisit && photo
         ? await peopleApi.uploadFile(photo)
         : undefined;
       await peopleApi.checkInMyAttendance({
-        mode,
-        ...(mode === 'Field Visit' && gps
-          ? { latitude: gps.latitude, longitude: gps.longitude }
-          : {}),
-        clientOrganization: mode === 'Field Visit' ? clientOrganization.trim() : '',
-        visitPurpose: mode === 'Field Visit' ? visitPurpose.trim() : '',
+        mode: selectedMode,
+        latitude: gps.latitude,
+        longitude: gps.longitude,
+        clientOrganization: includesFieldVisit ? clientOrganization.trim() : '',
+        visitPurpose: includesFieldVisit ? visitPurpose.trim() : '',
         visitPhotoUrl: upload?.url,
-        dailyReport: mode === 'Field Visit' ? dailyReport.trim() : '',
+        dailyReport: includesFieldVisit ? dailyReport.trim() : '',
       });
       setGps(null);
       setPhoto(null);
@@ -156,17 +159,85 @@ export default function MyAttendancePage({ embedded = false }: { embedded?: bool
     }
   };
 
+  const handleStartFieldVisit = async () => {
+    setError('');
+    if (!gps) {
+      setError('Capture your current GPS location before starting a field visit.');
+      return;
+    }
+    if (!clientOrganization.trim() || !visitPurpose.trim() || !dailyReport.trim()) {
+      setError('Complete the client/organization, visit purpose, and visit report before starting.');
+      return;
+    }
+    if (!photo) {
+      setError('Upload a field-visit photo before starting.');
+      return;
+    }
+    if (photo.size > 10 * 1024 * 1024) {
+      setError('The field-visit photo must be 10 MB or smaller.');
+      return;
+    }
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(photo.type)) {
+      setError('The field-visit photo must be a PNG, JPG, or WebP image.');
+      return;
+    }
+
+    setBusy(true);
+    try {
+      const upload = await peopleApi.uploadFile(photo);
+      await peopleApi.startMyAttendanceFieldVisit({
+        latitude: gps.latitude,
+        longitude: gps.longitude,
+        clientOrganization: clientOrganization.trim(),
+        visitPurpose: visitPurpose.trim(),
+        visitPhotoUrl: upload.url,
+        dailyReport: dailyReport.trim(),
+      });
+      setGps(null);
+      setPhoto(null);
+      setClientOrganization('');
+      setVisitPurpose('');
+      setDailyReport('');
+      await loadAttendance();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not start the field visit.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleEndFieldVisit = async () => {
+    setError('');
+    if (!gps) {
+      setError('Capture your current GPS location before ending the field visit.');
+      return;
+    }
+    setBusy(true);
+    try {
+      await peopleApi.endMyAttendanceFieldVisit(gps);
+      setGps(null);
+      await loadAttendance();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not end the field visit.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleCheckOut = async () => {
     setError('');
     const fieldVisit = record?.attendanceMode === 'Field Visit';
-    if (fieldVisit && !gps) {
+    const requiresGps = fieldVisit || record?.attendanceMode === 'Office';
+    if (requiresGps && !gps) {
       setError('Capture your current GPS location before checking out.');
       return;
     }
     setBusy(true);
     try {
       await peopleApi.checkOutMyAttendance(
-        fieldVisit && gps ? gps : {},
+        {
+          ...(requiresGps && gps ? gps : {}),
+        },
       );
       setGps(null);
       await loadAttendance();
@@ -180,6 +251,8 @@ export default function MyAttendancePage({ embedded = false }: { embedded?: bool
   const record = snapshot?.record;
   const checkedIn = Boolean(record?.checkIn);
   const checkedOut = Boolean(record?.checkOut);
+  const fieldVisits = record?.fieldVisits ?? [];
+  const activeFieldVisit = fieldVisits.find(visit => !visit.endedAt);
   const dateLabel = snapshot?.attendanceDate
     ? new Intl.DateTimeFormat('en-IN', {
         weekday: 'long',
@@ -210,9 +283,13 @@ export default function MyAttendancePage({ embedded = false }: { embedded?: bool
               <div className="mb-4 inline-flex items-center gap-2 rounded-full border border-white/20 px-3 py-1 text-[10px] font-bold uppercase tracking-[0.2em] text-emerald-100">
                 <ShieldCheck size={13} /> Hope Foundation · Daily log
               </div>
-              <h1 className="font-serif text-4xl leading-none tracking-tight sm:text-5xl">Your attendance</h1>
+              <h1 className="font-serif text-4xl leading-none tracking-tight sm:text-5xl">
+                {showDailyAttendance ? 'Attendance history' : 'Your attendance'}
+              </h1>
               <p className="mt-3 max-w-lg text-sm leading-6 text-emerald-100/80">
-                Office check-ins do not use GPS. Field visits capture your location with the client, purpose, photo, and daily report.
+                {showDailyAttendance
+                  ? 'Your date-by-date attendance records for this month.'
+                  : 'GPS is captured at check-in and check-out for office and field shifts. Field shifts also record the client, purpose, photo, and daily report.'}
               </p>
             </div>
             <div className="min-w-48 rounded-2xl border border-white/15 bg-white/5 px-4 py-3 backdrop-blur">
@@ -231,7 +308,9 @@ export default function MyAttendancePage({ embedded = false }: { embedded?: bool
         )}
 
         {!loading && snapshot && (snapshot.monthlySummary
-          ? <MonthlyAttendanceSummary summary={snapshot.monthlySummary} />
+          ? showDailyAttendance
+            ? <DailyAttendanceHistory summary={snapshot.monthlySummary} onBack={() => setShowDailyAttendance(false)} />
+            : <MonthlyAttendanceSummary summary={snapshot.monthlySummary} onViewDailyAttendance={() => setShowDailyAttendance(true)} />
           : <p role="alert" className="mt-5 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">The current-month summary is unavailable. Refresh after the attendance service has been updated.</p>
         )}
 
@@ -240,6 +319,7 @@ export default function MyAttendancePage({ embedded = false }: { embedded?: bool
             Loading your attendance…
           </div>
         ) : snapshot ? (
+          showDailyAttendance ? null : (
           <div className="mt-6 grid gap-5 lg:grid-cols-[1.15fr_0.85fr]">
             <section className="rounded-2xl border border-emerald-950/10 bg-white p-5 shadow-sm sm:p-7">
               <div className="flex items-start justify-between gap-4">
@@ -261,14 +341,14 @@ export default function MyAttendancePage({ embedded = false }: { embedded?: bool
                 </div>
               ) : !checkedIn ? (
                 <div className="mt-6 space-y-5">
-                  <div className="grid grid-cols-2 rounded-xl bg-[#f5f4ed] p-1">
-                    {(['Office', 'Field Visit'] as const).map(option => (
+                  <div className="grid grid-cols-3 rounded-xl bg-[#f5f4ed] p-1">
+                    {(['Office', 'Field Visit', 'Hybrid'] as const).map(option => (
                       <button
                         key={option}
                         type="button"
                         onClick={() => {
                           setMode(option);
-                          if (option === 'Office') {
+                          if ((option === 'Hybrid' ? hybridShiftType : option) === 'Office') {
                             setGps(null);
                             setGpsError('');
                           }
@@ -280,66 +360,54 @@ export default function MyAttendancePage({ embedded = false }: { embedded?: bool
                     ))}
                   </div>
 
-                  {mode === 'Field Visit' && (
-                    <div className="space-y-4 rounded-xl border border-emerald-950/10 bg-[#fbfaf6] p-4">
-                      <div className="flex items-center gap-2 text-sm font-bold text-[#173d34]">
-                        <Users size={16} /> Visit details
+                  {mode === 'Hybrid' && (
+                    <div className="space-y-3 rounded-xl border border-emerald-950/10 bg-[#fbfaf6] p-4">
+                      <div>
+                        <p className="text-sm font-bold text-[#173d34]">Choose your shift location</p>
+                        <p className="mt-1 text-xs leading-5 text-slate-500">
+                          Select one option for today. This determines which check-in and check-out steps you use.
+                        </p>
                       </div>
-                      <label className="block text-xs font-semibold text-slate-700">
-                        Client / organization visited *
-                        <input
-                          value={clientOrganization}
-                          onChange={event => setClientOrganization(event.target.value)}
-                          maxLength={200}
-                          className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-sm outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/10"
-                          placeholder="Organization or client name"
-                        />
-                      </label>
-                      <label className="block text-xs font-semibold text-slate-700">
-                        Purpose of visit *
-                        <input
-                          value={visitPurpose}
-                          onChange={event => setVisitPurpose(event.target.value)}
-                          maxLength={500}
-                          className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-sm outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/10"
-                          placeholder="What was the visit for?"
-                        />
-                      </label>
-                      <label className="block text-xs font-semibold text-slate-700">
-                        Daily report *
-                        <textarea
-                          value={dailyReport}
-                          onChange={event => setDailyReport(event.target.value)}
-                          maxLength={4000}
-                          rows={3}
-                          className="mt-1.5 w-full resize-y rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-sm outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/10"
-                          placeholder="Summarize activities and outcomes"
-                        />
-                      </label>
-                      <label className="flex cursor-pointer items-center gap-3 rounded-lg border border-dashed border-emerald-900/25 bg-white p-3">
-                        {photoPreview ? (
-                          <img src={photoPreview} alt="Selected field visit" className="h-14 w-14 rounded-lg object-cover" />
-                        ) : (
-                          <span className="grid h-14 w-14 place-items-center rounded-lg bg-emerald-50 text-emerald-800"><Camera size={21} /></span>
-                        )}
-                        <span className="min-w-0 flex-1">
-                          <span className="block text-xs font-bold text-slate-800">{photo?.name || 'Upload geo-tagged visit photo *'}</span>
-                          <span className="mt-1 block text-[11px] text-slate-500">PNG, JPG, or WebP · up to 10 MB</span>
-                        </span>
-                        <input
-                          type="file"
-                          accept="image/png,image/jpeg,image/webp"
-                          capture="environment"
-                          className="sr-only"
-                          onChange={event => setPhoto(event.target.files?.[0] ?? null)}
-                        />
-                      </label>
+                      <div className="grid grid-cols-2 gap-2" role="group" aria-label="Hybrid shift location">
+                        {(['Office', 'Field Visit'] as const).map(shift => (
+                          <button
+                            key={shift}
+                            type="button"
+                            aria-pressed={hybridShiftType === shift}
+                            onClick={() => {
+                              setHybridShiftType(shift);
+                              if (shift === 'Office') {
+                                setGps(null);
+                                setGpsError('');
+                              }
+                            }}
+                            className={`rounded-lg border px-3 py-2.5 text-sm font-bold transition ${
+                              hybridShiftType === shift
+                                ? 'border-[#173d34] bg-white text-[#173d34] shadow-sm'
+                                : 'border-slate-200 bg-white/60 text-slate-500 hover:border-emerald-800/40 hover:text-slate-800'
+                            }`}
+                          >
+                            {shift === 'Office' ? 'Office shift' : 'Field shift'}
+                          </button>
+                        ))}
+                      </div>
                     </div>
                   )}
 
-                  {mode === 'Field Visit' && (
-                    <LocationCapture gps={gps} gpsError={gpsError} onCapture={() => void captureGps()} />
+                  {selectedMode === 'Field Visit' && (
+                    <FieldVisitDetailsForm
+                      clientOrganization={clientOrganization}
+                      setClientOrganization={setClientOrganization}
+                      visitPurpose={visitPurpose}
+                      setVisitPurpose={setVisitPurpose}
+                      dailyReport={dailyReport}
+                      setDailyReport={setDailyReport}
+                      photo={photo}
+                      setPhoto={setPhoto}
+                      photoPreview={photoPreview}
+                    />
                   )}
+                  <LocationCapture gps={gps} gpsError={gpsError} onCapture={() => void captureGps()} />
                   <button
                     type="button"
                     onClick={() => void handleCheckIn()}
@@ -355,16 +423,78 @@ export default function MyAttendancePage({ embedded = false }: { embedded?: bool
                     <TimeMark label="Checked in" value={formatTime(record?.checkIn)} />
                     <TimeMark label="Attendance status" value={record?.isLate ? 'Late · no pay penalty' : 'On time'} />
                   </div>
-                  {record?.attendanceMode === 'Field Visit' && (
+                  {(record?.attendanceMode === 'Field Visit' || record?.attendanceMode === 'Office') && (
                     <LocationCapture gps={gps} gpsError={gpsError} onCapture={() => void captureGps()} />
+                  )}
+                  {record?.attendanceMode === 'Hybrid' && (
+                    <section className="space-y-4 rounded-xl border border-emerald-950/10 bg-[#fbfaf6] p-4">
+                      <div className="flex items-center justify-between gap-3">
+                        <div>
+                          <p className="flex items-center gap-2 text-sm font-bold text-[#173d34]"><Users size={16} /> Hybrid field visits</p>
+                          <p className="mt-1 text-xs text-slate-500">
+                            {activeFieldVisit ? 'Field visit in progress' : `${fieldVisits.length} visit${fieldVisits.length === 1 ? '' : 's'} recorded`}
+                          </p>
+                        </div>
+                        {fieldVisits.length > 0 && (
+                          <span className="rounded-full bg-emerald-100 px-2.5 py-1 text-[11px] font-bold text-emerald-900">
+                            {fieldVisits.length}
+                          </span>
+                        )}
+                      </div>
+                      {fieldVisits.map((visit, index) => (
+                        <div key={visit.id} className="rounded-lg bg-white p-3 text-xs text-slate-600">
+                          <p className="font-semibold text-slate-800">
+                            Visit {index + 1}: {visit.clientOrganization} · {formatTime(visit.startedAt)}–{formatTime(visit.endedAt)}
+                          </p>
+                          <p className="mt-1">{visit.endedAt ? 'Completed' : 'In progress'} · {visit.visitPurpose}</p>
+                        </div>
+                      ))}
+                      {activeFieldVisit ? (
+                        <>
+                          <LocationCapture gps={gps} gpsError={gpsError} onCapture={() => void captureGps()} />
+                          <button
+                            type="button"
+                            onClick={() => void handleEndFieldVisit()}
+                            disabled={busy}
+                            className="flex w-full items-center justify-center gap-2 rounded-xl border border-emerald-900/20 bg-white px-4 py-3 text-sm font-bold text-[#173d34] transition hover:bg-emerald-50 disabled:cursor-wait disabled:opacity-50"
+                          >
+                            <MapPin size={16} /> {busy ? 'Recording field return…' : 'End field visit'}
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <FieldVisitDetailsForm
+                            clientOrganization={clientOrganization}
+                            setClientOrganization={setClientOrganization}
+                            visitPurpose={visitPurpose}
+                            setVisitPurpose={setVisitPurpose}
+                            dailyReport={dailyReport}
+                            setDailyReport={setDailyReport}
+                            photo={photo}
+                            setPhoto={setPhoto}
+                            photoPreview={photoPreview}
+                          />
+                          <LocationCapture gps={gps} gpsError={gpsError} onCapture={() => void captureGps()} />
+                          <button
+                            type="button"
+                            onClick={() => void handleStartFieldVisit()}
+                            disabled={busy}
+                            className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#173d34] px-4 py-3 text-sm font-bold text-white transition hover:bg-[#225346] disabled:cursor-wait disabled:opacity-50"
+                          >
+                            <MapPin size={16} /> {busy ? 'Recording field departure…' : 'Start field visit'}
+                          </button>
+                        </>
+                      )}
+                    </section>
                   )}
                   <button
                     type="button"
                     onClick={() => void handleCheckOut()}
-                    disabled={busy}
+                    disabled={busy || Boolean(activeFieldVisit)}
                     className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#173d34] px-4 py-3.5 text-sm font-bold text-white transition hover:bg-[#225346] disabled:cursor-wait disabled:opacity-50"
                   >
-                    <Navigation size={17} /> {busy ? 'Recording check-out…' : 'Check out now'}
+                    <Navigation size={17} />
+                    {busy ? 'Recording check-out…' : activeFieldVisit ? 'End your field visit before checkout' : 'Check out now'}
                   </button>
                 </div>
               ) : (
@@ -395,7 +525,7 @@ export default function MyAttendancePage({ embedded = false }: { embedded?: bool
                       <span className="font-serif text-xl text-[#173d34]">{record.attendanceMode || 'Office'}</span>
                       <span className="rounded-full bg-emerald-50 px-3 py-1 text-[11px] font-bold text-emerald-900">{record.status}</span>
                     </div>
-                    {record.attendanceMode === 'Field Visit' && (
+                    {(record.attendanceMode === 'Field Visit' || record.attendanceMode === 'Office') && (
                       <div className="space-y-2 text-sm">
                         <LocationRow label="Check-in GPS" value={record.checkInLocation} url={locationUrl(record.checkInLatitude, record.checkInLongitude)} />
                         {record.checkOut && <LocationRow label="Check-out GPS" value={record.checkOutLocation} url={locationUrl(record.checkOutLatitude, record.checkOutLongitude)} />}
@@ -406,13 +536,49 @@ export default function MyAttendancePage({ embedded = false }: { embedded?: bool
                         <p className="font-semibold text-slate-800">{record.clientOrganization || 'Field visit'}</p>
                         {record.visitPurpose && <p className="mt-1 text-slate-600">{record.visitPurpose}</p>}
                         {record.dailyReport && <p className="mt-3 whitespace-pre-wrap text-xs leading-5 text-slate-600">{record.dailyReport}</p>}
-                        {record.visitPhotoUrl && user?.role === 'Member' && (
+                        {record.visitPhotoUrl && user?.role !== 'HR' && (
                           <p className="mt-3 text-xs text-slate-500">Visit photo attached for HR review.</p>
                         )}
-                        {record.visitPhotoUrl && user?.role !== 'Member' && (
+                        {record.visitPhotoUrl && user?.role === 'HR' && (
                           <a href={record.visitPhotoUrl} target="_blank" rel="noreferrer" className="mt-3 inline-flex items-center gap-2 text-xs font-bold text-emerald-800 underline">
                             <Camera size={14} /> View uploaded visit photo
                           </a>
+                        )}
+                      </div>
+                    )}
+                    {record.attendanceMode === 'Hybrid' && (
+                      <div className="border-t border-slate-100 pt-4 text-sm">
+                        {checkedOut && (
+                          <p className="mb-3 text-xs font-semibold text-emerald-800">
+                            Office {Number(record.officeHours ?? 0).toFixed(2)}h · Field {Number(record.fieldHours ?? 0).toFixed(2)}h
+                          </p>
+                        )}
+                        {fieldVisits.length === 0 ? (
+                          <p className="text-xs text-slate-500">No field visits recorded.</p>
+                        ) : (
+                          <div className="space-y-4">
+                            {fieldVisits.map((visit, index) => (
+                              <div key={visit.id} className="border-t border-slate-100 pt-3 first:border-0 first:pt-0">
+                                <p className="font-semibold text-slate-800">
+                                  Visit {index + 1} · {visit.clientOrganization}
+                                </p>
+                                <p className="mt-1 text-xs text-slate-500">
+                                  {formatTime(visit.startedAt)}–{visit.endedAt ? formatTime(visit.endedAt) : 'In progress'}
+                                </p>
+                                <p className="mt-1 text-xs text-slate-600">{visit.visitPurpose}</p>
+                                <div className="mt-2 flex flex-wrap gap-3 text-xs">
+                                  <a href={locationUrl(visit.startLatitude, visit.startLongitude)} target="_blank" rel="noreferrer" className="font-semibold text-emerald-800 underline">Departure location</a>
+                                  {visit.endLatitude != null && visit.endLongitude != null && (
+                                    <a href={locationUrl(visit.endLatitude, visit.endLongitude)} target="_blank" rel="noreferrer" className="font-semibold text-emerald-800 underline">Return location</a>
+                                  )}
+                                  {user?.role === 'HR' && (
+                                    <a href={visit.visitPhotoUrl} target="_blank" rel="noreferrer" className="font-semibold text-emerald-800 underline">View photo</a>
+                                  )}
+                                </div>
+                                {visit.dailyReport && <p className="mt-2 whitespace-pre-wrap text-xs leading-5 text-slate-600">{visit.dailyReport}</p>}
+                              </div>
+                            ))}
+                          </div>
                         )}
                       </div>
                     )}
@@ -433,6 +599,7 @@ export default function MyAttendancePage({ embedded = false }: { embedded?: bool
               </section>
             </aside>
           </div>
+          )
         ) : (
           <div className="mt-6 rounded-2xl border border-amber-200 bg-amber-50 p-6 text-sm text-amber-950">
             <p className="font-bold">No attendance profile found</p>
@@ -441,14 +608,101 @@ export default function MyAttendancePage({ embedded = false }: { embedded?: bool
         )}
 
         <footer className="mt-8 flex items-center justify-center gap-2 text-[11px] text-slate-500">
-          <ShieldCheck size={13} /> GPS is requested only for field visits.
+          <ShieldCheck size={13} /> GPS is recorded at check-in and check-out for office and field shifts.
         </footer>
       </div>
     </main>
   );
 }
 
-function MonthlyAttendanceSummary({ summary }: { summary: MyAttendanceSnapshot['monthlySummary'] }) {
+interface FieldVisitDetailsFormProps {
+  clientOrganization: string;
+  setClientOrganization: (value: string) => void;
+  visitPurpose: string;
+  setVisitPurpose: (value: string) => void;
+  dailyReport: string;
+  setDailyReport: (value: string) => void;
+  photo: File | null;
+  setPhoto: (value: File | null) => void;
+  photoPreview: string;
+}
+
+function FieldVisitDetailsForm({
+  clientOrganization,
+  setClientOrganization,
+  visitPurpose,
+  setVisitPurpose,
+  dailyReport,
+  setDailyReport,
+  photo,
+  setPhoto,
+  photoPreview,
+}: FieldVisitDetailsFormProps) {
+  return (
+    <div className="space-y-4 rounded-xl border border-emerald-950/10 bg-[#fbfaf6] p-4">
+      <div className="flex items-center gap-2 text-sm font-bold text-[#173d34]">
+        <Users size={16} /> Field visit details
+      </div>
+      <label className="block text-xs font-semibold text-slate-700">
+        Client / organization visited *
+        <input
+          value={clientOrganization}
+          onChange={event => setClientOrganization(event.target.value)}
+          maxLength={200}
+          className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-sm outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/10"
+          placeholder="Organization or client name"
+        />
+      </label>
+      <label className="block text-xs font-semibold text-slate-700">
+        Purpose of visit *
+        <input
+          value={visitPurpose}
+          onChange={event => setVisitPurpose(event.target.value)}
+          maxLength={500}
+          className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-sm outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/10"
+          placeholder="What was the visit for?"
+        />
+      </label>
+      <label className="block text-xs font-semibold text-slate-700">
+        Visit report *
+        <textarea
+          value={dailyReport}
+          onChange={event => setDailyReport(event.target.value)}
+          maxLength={4000}
+          rows={3}
+          className="mt-1.5 w-full resize-y rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-sm outline-none focus:border-emerald-700 focus:ring-2 focus:ring-emerald-700/10"
+          placeholder="Summarize activities and outcomes"
+        />
+      </label>
+      <label className="flex cursor-pointer items-center gap-3 rounded-lg border border-dashed border-emerald-900/25 bg-white p-3">
+        {photoPreview ? (
+          <img src={photoPreview} alt="Selected field visit" className="h-14 w-14 rounded-lg object-cover" />
+        ) : (
+          <span className="grid h-14 w-14 place-items-center rounded-lg bg-emerald-50 text-emerald-800"><Camera size={21} /></span>
+        )}
+        <span className="min-w-0 flex-1">
+          <span className="block text-xs font-bold text-slate-800">{photo?.name || 'Upload visit photo *'}</span>
+          <span className="mt-1 block text-[11px] text-slate-500">PNG, JPG, or WebP · up to 10 MB</span>
+        </span>
+        <input
+          type="file"
+          accept="image/png,image/jpeg,image/webp"
+          capture="environment"
+          className="sr-only"
+          onChange={event => setPhoto(event.target.files?.[0] ?? null)}
+        />
+      </label>
+    </div>
+  );
+}
+
+function MonthlyAttendanceSummary({
+  summary,
+  onViewDailyAttendance,
+}: {
+  summary: MyAttendanceSnapshot['monthlySummary'];
+  onViewDailyAttendance: () => void;
+}) {
   const monthLabel = new Intl.DateTimeFormat('en-IN', {
     month: 'long',
     year: 'numeric',
@@ -486,6 +740,105 @@ function MonthlyAttendanceSummary({ summary }: { summary: MyAttendanceSnapshot['
       <p className="mt-3 text-[11px] text-slate-500">
         {summary.workingDaysElapsed} working days elapsed · {summary.unmarkedDays} not yet marked. Sundays and national holidays are excluded.
       </p>
+      <button
+        type="button"
+        onClick={onViewDailyAttendance}
+        className="mt-4 inline-flex items-center gap-2 rounded-lg border border-emerald-900/20 bg-white px-3 py-2 text-xs font-bold text-emerald-900 transition hover:bg-emerald-50"
+      >
+        <CalendarDays size={14} /> View day-by-day attendance
+      </button>
+    </section>
+  );
+}
+
+function DailyAttendanceHistory({
+  summary,
+  onBack,
+}: {
+  summary: MyAttendanceSnapshot['monthlySummary'];
+  onBack: () => void;
+}) {
+  const dailyAttendance = Array.isArray(summary.dailyAttendance) ? summary.dailyAttendance : null;
+  const monthLabel = new Intl.DateTimeFormat('en-IN', {
+    month: 'long',
+    year: 'numeric',
+    timeZone: 'Asia/Kolkata',
+  }).format(new Date(`${summary.month}-01T12:00:00+05:30`));
+
+  return (
+    <section aria-label="Daily attendance history" className="mt-5 rounded-2xl border border-emerald-950/10 bg-white p-5 shadow-sm sm:p-6">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <p className="flex items-center gap-2 text-[10px] font-bold uppercase tracking-[0.2em] text-emerald-800/65">
+            <CalendarDays size={14} /> Daily attendance
+          </p>
+          <h2 className="mt-1 font-serif text-xl text-[#173d34]">{monthLabel}</h2>
+        </div>
+        <button
+          type="button"
+          onClick={onBack}
+          className="rounded-lg border border-emerald-900/20 bg-white px-3 py-2 text-xs font-bold text-emerald-900 transition hover:bg-emerald-50"
+        >
+          Back to attendance dashboard
+        </button>
+      </div>
+      <p className="mt-3 text-xs text-slate-500">Each date shows its recorded attendance status. “Not marked” means no attendance or approved leave is recorded for that date.</p>
+      {dailyAttendance === null ? (
+        <p role="alert" className="mt-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+          The attendance service did not return daily records. Refresh after the service has been updated.
+        </p>
+      ) : (
+        <div className="mt-4 max-h-[60vh] overflow-auto rounded-lg border border-slate-200">
+          <table className="w-full min-w-[640px] border-collapse text-left text-xs">
+            <thead className="sticky top-0 z-10 bg-white">
+              <tr className="border-b border-slate-200 text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                <th className="px-3 py-2">Date</th>
+                <th className="px-3 py-2">Status</th>
+                <th className="px-3 py-2">Shift</th>
+                <th className="px-3 py-2">Check-in</th>
+                <th className="px-3 py-2">Check-out</th>
+                <th className="px-3 py-2">Hours</th>
+              </tr>
+            </thead>
+            <tbody>
+              {dailyAttendance.map(day => (
+                <tr key={day.date} className="border-b border-slate-100 last:border-0">
+                  <td className="px-3 py-3 font-semibold text-slate-700">
+                    {new Intl.DateTimeFormat('en-IN', {
+                      weekday: 'short',
+                      day: 'numeric',
+                      month: 'short',
+                      timeZone: 'Asia/Kolkata',
+                    }).format(new Date(`${day.date}T12:00:00+05:30`))}
+                  </td>
+                  <td className="px-3 py-3">
+                    <span className={`inline-flex rounded-full px-2.5 py-1 font-semibold ${
+                      day.status === 'Present' ? 'bg-emerald-100 text-emerald-800'
+                        : day.status === 'Late' ? 'bg-amber-100 text-amber-800'
+                          : day.status === 'Half Day' ? 'bg-sky-100 text-sky-800'
+                            : day.status === 'Leave' ? 'bg-violet-100 text-violet-800'
+                              : day.status === 'Absent' ? 'bg-rose-100 text-rose-800'
+                                : 'bg-slate-100 text-slate-600'
+                    }`}>
+                      {day.status}
+                    </span>
+                    {day.nonWorkingReason && <span className="ml-2 text-slate-500">{day.nonWorkingReason}</span>}
+                  </td>
+                  <td className="px-3 py-3 text-slate-600">{day.attendanceMode || '—'}</td>
+                  <td className="px-3 py-3 text-slate-600">{formatTime(day.checkIn)}</td>
+                  <td className="px-3 py-3 text-slate-600">{formatTime(day.checkOut)}</td>
+                  <td className="px-3 py-3 text-slate-600">{day.hoursWorked == null || !day.checkOut ? '—' : `${Number(day.hoursWorked).toFixed(2)}h`}</td>
+                </tr>
+              ))}
+              {dailyAttendance.length === 0 && (
+                <tr>
+                  <td colSpan={6} className="px-3 py-8 text-center text-slate-500">No attendance dates to show for this month.</td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
     </section>
   );
 }

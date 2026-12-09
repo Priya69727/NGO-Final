@@ -92,19 +92,21 @@ export default function Login() {
         </button>
       </form>
 
-      <div className="mt-6 border-t border-slate-100 pt-5">
-        <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">Demo accounts — click to fill</p>
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-          {DEMO_ACCOUNTS.map(account => (
-            <button key={account.role} type="button" disabled={busy} title={account.blurb}
-              onClick={() => { setEmail(account.email); setPassword(account.password); setError(''); setFieldErrors({}); }}
-              className="rounded-lg border border-slate-200 px-3 py-2 text-left text-sm hover:border-[#0D8A95] hover:bg-slate-50">
-              <span className="block font-semibold text-slate-800">{account.role}</span>
-              <span className="block truncate text-xs text-slate-500">{account.email}</span>
-            </button>
-          ))}
+      {import.meta.env.DEV && (
+        <div className="mt-6 border-t border-slate-100 pt-5">
+          <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">Demo accounts — click to fill</p>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            {DEMO_ACCOUNTS.map(account => (
+              <button key={account.email} type="button" disabled={busy} title={account.blurb}
+                onClick={() => { setEmail(account.email); setPassword(account.password); setError(''); setFieldErrors({}); }}
+                className="rounded-lg border border-slate-200 px-3 py-2 text-left text-sm hover:border-[#0D8A95] hover:bg-slate-50">
+                <span className="block font-semibold text-slate-800">{account.label ?? account.role}</span>
+                <span className="block truncate text-xs text-slate-500">{account.email}</span>
+              </button>
+            ))}
+          </div>
         </div>
-      </div>
+      )}
 
       <p className="mt-5 border-t border-slate-100 pt-5 text-center text-sm text-slate-600">
         New to Hope Foundation? <Link to="/register" className="font-semibold hover:underline" style={{ color: '#0D8A95' }}>Create an account</Link>

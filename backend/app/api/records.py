@@ -44,6 +44,7 @@ RESOURCES = {
     "departments": "departments",
     "staff": "staff_profiles",
     "staff-attendance": "staff_attendance",
+    "attendance-field-visits": "attendance_field_visits",
     "staff-leave-applications": "staff_leave_applications",
     "intern-leave-applications": "intern_leave_applications",
     "staff-performance-reviews": "staff_performance_reviews",
@@ -70,7 +71,7 @@ RESOURCES = {
 }
 
 READ_ROLES = {"Admin", "Project Manager", "Staff"}
-PEOPLE_READ_ROLES = READ_ROLES | {"HR"}
+PEOPLE_READ_ROLES = {"HR"}
 PEOPLE_RESOURCES = {
     "departments",
     "staff",
@@ -619,8 +620,7 @@ def list_records(
     sort: str | None = None,
     order: str = Query(default="asc", pattern="^(asc|desc)$"),
 ):
-    if resource != "departments":
-        _require_role(user, PEOPLE_READ_ROLES if resource in PEOPLE_RESOURCES else READ_ROLES)
+    _require_role(user, PEOPLE_READ_ROLES if resource in PEOPLE_RESOURCES else READ_ROLES)
     table = _table(db, resource)
     query = select(table)
     count_query = select(func.count()).select_from(table)
@@ -660,8 +660,7 @@ def list_records(
 
 
 def get_record(resource: str, record_id: str, user: CurrentUser, db: DbSession):
-    if resource != "departments":
-        _require_role(user, PEOPLE_READ_ROLES if resource in PEOPLE_RESOURCES else READ_ROLES)
+    _require_role(user, PEOPLE_READ_ROLES if resource in PEOPLE_RESOURCES else READ_ROLES)
     table = _table(db, resource)
     if len(table.primary_key.columns) != 1:
         raise HTTPException(status_code=501, detail="This resource does not support record lookup.")
@@ -674,7 +673,8 @@ def get_record(resource: str, record_id: str, user: CurrentUser, db: DbSession):
 
 
 def create_record(resource: str, payload: dict[str, Any], user: CurrentUser, db: DbSession):
-    _require_role(user, WRITE_ROLES.get(resource, set()))
+    allowed_roles = PEOPLE_READ_ROLES if resource in PEOPLE_RESOURCES else WRITE_ROLES.get(resource, set())
+    _require_role(user, allowed_roles)
     table = _table(db, resource)
     values = _values(table, payload, inserting=True)
     _validate_people_values(db, resource, table, values)
@@ -721,7 +721,8 @@ def create_record(resource: str, payload: dict[str, Any], user: CurrentUser, db:
             detail="One or more fields have an invalid value.",
         ) from error
 def update_record(resource: str, record_id: str, payload: dict[str, Any], user: CurrentUser, db: DbSession):
-    _require_role(user, WRITE_ROLES.get(resource, set()))
+    allowed_roles = PEOPLE_READ_ROLES if resource in PEOPLE_RESOURCES else WRITE_ROLES.get(resource, set())
+    _require_role(user, allowed_roles)
     table = _table(db, resource)
 
     if len(table.primary_key.columns) != 1:
@@ -825,7 +826,8 @@ def update_record(resource: str, record_id: str, payload: dict[str, Any], user: 
         ) from error
 
 def delete_record(resource: str, record_id: str, user: CurrentUser, db: DbSession):
-    _require_role(user, WRITE_ROLES.get(resource, set()))
+    allowed_roles = PEOPLE_READ_ROLES if resource in PEOPLE_RESOURCES else WRITE_ROLES.get(resource, set())
+    _require_role(user, allowed_roles)
     table = _table(db, resource)
     if len(table.primary_key.columns) != 1:
         raise HTTPException(status_code=501, detail="This resource does not support record deletion.")

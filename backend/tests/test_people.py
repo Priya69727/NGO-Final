@@ -108,11 +108,14 @@ def _install_people_test_tables(db_session_factory):
             check_out_location TEXT NOT NULL DEFAULT '',
             hours_worked NUMERIC NOT NULL DEFAULT 0,
             attendance_mode TEXT NOT NULL DEFAULT 'Office',
+            office_hours NUMERIC NOT NULL DEFAULT 0,
+            field_hours NUMERIC NOT NULL DEFAULT 0,
             client_organization TEXT NOT NULL DEFAULT '',
             visit_purpose TEXT NOT NULL DEFAULT '',
             visit_photo_url TEXT,
             daily_report TEXT NOT NULL DEFAULT '',
-            created_at TEXT DEFAULT CURRENT_TIMESTAMP
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE (staff_id, attendance_date)
         )""",
         """CREATE TABLE IF NOT EXISTS staff_leave_applications (
             id TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
@@ -250,10 +253,30 @@ def _install_people_test_tables(db_session_factory):
             check_out_location TEXT NOT NULL DEFAULT '',
             hours_worked NUMERIC NOT NULL DEFAULT 0,
             attendance_mode TEXT NOT NULL DEFAULT 'Office',
+            office_hours NUMERIC NOT NULL DEFAULT 0,
+            field_hours NUMERIC NOT NULL DEFAULT 0,
             client_organization TEXT NOT NULL DEFAULT '',
             visit_purpose TEXT NOT NULL DEFAULT '',
             visit_photo_url TEXT,
             daily_report TEXT NOT NULL DEFAULT '',
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        )""",
+        """CREATE TABLE IF NOT EXISTS attendance_field_visits (
+            id TEXT PRIMARY KEY,
+            staff_attendance_id TEXT,
+            intern_attendance_id TEXT,
+            started_at DATETIME NOT NULL,
+            ended_at DATETIME,
+            start_latitude NUMERIC NOT NULL,
+            start_longitude NUMERIC NOT NULL,
+            start_location TEXT NOT NULL,
+            end_latitude NUMERIC,
+            end_longitude NUMERIC,
+            end_location TEXT NOT NULL DEFAULT '',
+            client_organization TEXT NOT NULL,
+            visit_purpose TEXT NOT NULL,
+            visit_photo_url TEXT NOT NULL,
+            daily_report TEXT NOT NULL,
             created_at TEXT DEFAULT CURRENT_TIMESTAMP
         )""",
         """CREATE TABLE IF NOT EXISTS intern_application_history (
@@ -424,7 +447,10 @@ def test_file_upload_and_download(client, db_session_factory):
     assert "url" in data
     assert data["filename"].endswith(".pdf")
 
-    # Download file back
+    with db_session_factory() as db:
+        db.query(User).filter_by(email="admin@ngo.org").one().role = "HR"
+        db.commit()
+
     dl_response = client.get(data["url"])
     assert dl_response.status_code == 200
     assert dl_response.content == file_content
@@ -442,7 +468,7 @@ def test_file_upload_and_download(client, db_session_factory):
             user.role = role
             db.commit()
 
-        assert client.get(data["url"]).status_code == 200
+        assert client.get(data["url"]).status_code == (200 if role == "HR" else 403)
 
     supported_documents = [
         ("scan.gif", b"GIF89a-image", "image/gif"),
@@ -469,6 +495,9 @@ def test_file_upload_and_download(client, db_session_factory):
 def test_hr_recruitment_and_employee_conversion(client, db_session_factory):
     _install_people_test_tables(db_session_factory)
     _login_admin(client, db_session_factory)
+    with db_session_factory() as db:
+        db.query(User).filter_by(email="admin@ngo.org").one().role = "HR"
+        db.commit()
 
     # 1. Create HR Requirement
     req_resp = client.post(
@@ -582,6 +611,9 @@ def test_volunteer_assignment_requires_a_non_rejected_matching_application(db_se
 def test_intern_and_volunteer_workflows(client, db_session_factory):
     _install_people_test_tables(db_session_factory)
     _login_admin(client, db_session_factory)
+    with db_session_factory() as db:
+        db.query(User).filter_by(email="admin@ngo.org").one().role = "HR"
+        db.commit()
 
     # 1. Intern application
     intern_app_resp = client.post(
@@ -666,6 +698,9 @@ def test_intern_and_volunteer_workflows(client, db_session_factory):
 def test_shared_people_tasks_calendar_and_public_opportunities(client, db_session_factory):
     _install_people_test_tables(db_session_factory)
     _login_admin(client, db_session_factory)
+    with db_session_factory() as db:
+        db.query(User).filter_by(email="admin@ngo.org").one().role = "HR"
+        db.commit()
     employee = client.post(
         "/api/staff",
         json={
@@ -815,7 +850,7 @@ def test_shared_people_tasks_calendar_and_public_opportunities(client, db_sessio
     assert forbidden_edit.status_code == 403
     with db_session_factory() as db:
         admin = db.query(User).filter_by(email="admin@ngo.org").one()
-        admin.role = "Admin"
+        admin.role = "HR"
         db.commit()
     history = client.get(f"/api/people/tasks/{task['id']}/history")
     assert history.status_code == 200
@@ -915,6 +950,7 @@ def test_self_attendance_check_in_out_and_half_day_payroll(client, db_session_fa
     monkeypatch.setattr(people_api_module, "datetime", FrozenDateTime)
     with db_session_factory() as db:
         admin = db.query(User).filter_by(email="admin@ngo.org").one()
+        admin.role = "Employee"
         staff_id = str(uuid4())
         db.execute(
             text(
@@ -933,9 +969,15 @@ def test_self_attendance_check_in_out_and_half_day_payroll(client, db_session_fa
     assert initial.json()["attendanceDate"] == "2026-01-07"
     assert initial.json()["record"] is None
 
-    check_in = client.post(
+    office_without_gps = client.post(
         "/api/people/my-attendance/check-in",
         json={},
+    )
+    assert office_without_gps.status_code == 422
+
+    check_in = client.post(
+        "/api/people/my-attendance/check-in",
+        json={"latitude": 18.5204, "longitude": 73.8567},
     )
     assert check_in.status_code == 200, check_in.text
     assert check_in.json()["status"] == "Present"
@@ -943,7 +985,7 @@ def test_self_attendance_check_in_out_and_half_day_payroll(client, db_session_fa
 
     duplicate = client.post(
         "/api/people/my-attendance/check-in",
-        json={},
+        json={"latitude": 18.5204, "longitude": 73.8567},
     )
     assert duplicate.status_code == 409
 
@@ -978,9 +1020,15 @@ def test_self_attendance_check_in_out_and_half_day_payroll(client, db_session_fa
         )
         db.commit()
 
-    check_out = client.post(
+    office_checkout_without_gps = client.post(
         "/api/people/my-attendance/check-out",
         json={},
+    )
+    assert office_checkout_without_gps.status_code == 422
+
+    check_out = client.post(
+        "/api/people/my-attendance/check-out",
+        json={"latitude": 18.5210, "longitude": 73.8570},
     )
     assert check_out.status_code == 200, check_out.text
     assert check_out.json()["hoursWorked"] == 4
@@ -997,15 +1045,260 @@ def test_self_attendance_check_in_out_and_half_day_payroll(client, db_session_fa
             ),
             {"id": check_in.json()["recordId"]},
         ).one()
-    assert locations == (None, None, "", None, None, "")
+    assert locations == (
+        18.5204,
+        73.8567,
+        "18.5204000, 73.8567000",
+        18.521,
+        73.857,
+        "18.5210000, 73.8570000",
+    )
+
+    with db_session_factory() as db:
+        db.query(User).filter_by(email="admin@ngo.org").one().role = "HR"
+        db.commit()
 
     summary = client.get(
         f"/api/people/hr/payroll-deduction-summary?staffId={staff_id}&period=2026-01"
     )
     assert summary.status_code == 200, summary.text
     assert summary.json()["halfDayCount"] == 1
-    assert summary.json()["halfDayDeduction"] == 520
-    assert summary.json()["totalSalaryDeduction"] == 520
+    expected_half_day_deduction = round(26000 / 25 * 0.5, 2)
+    assert summary.json()["calendarDaysInMonth"] == 31
+    assert summary.json()["workingDaysInMonth"] == 25
+    assert summary.json()["employedWorkingDaysInMonth"] == 25
+    assert summary.json()["perDaySalary"] == round(26000 / 25, 2)
+    assert summary.json()["halfDayDeduction"] == expected_half_day_deduction
+    assert summary.json()["totalSalaryDeduction"] == expected_half_day_deduction
+
+
+def test_hybrid_attendance_supports_office_first_and_multiple_field_visits(client, db_session_factory, monkeypatch):
+    _install_people_test_tables(db_session_factory)
+    _login_admin(client, db_session_factory)
+
+    class FrozenDateTime(datetime):
+        current = datetime(2026, 1, 7, 4, 30, tzinfo=timezone.utc)
+
+        @classmethod
+        def now(cls, tz=None):
+            return cls.current if tz else cls.current.replace(tzinfo=None)
+
+    monkeypatch.setattr(people_api_module, "datetime", FrozenDateTime)
+    with db_session_factory() as db:
+        user = db.query(User).filter_by(email="admin@ngo.org").one()
+        user.role = "Employee"
+        staff_id = str(uuid4())
+        db.execute(
+            text(
+                """
+                INSERT INTO staff_profiles (id, user_id, employee_code, job_title, status, full_name, email)
+                VALUES (:id, :user_id, 'EMP-HYBRID', 'Coordinator', 'Active', 'Hybrid Employee', 'admin@ngo.org')
+                """
+            ),
+            {"id": staff_id, "user_id": str(user.id)},
+        )
+        db.commit()
+
+    photo_name = f"hybrid-test-{uuid4().hex}.jpg"
+    photo_path = people_api_module.UPLOAD_DIR / photo_name
+    photo_path.write_bytes(b"test image")
+    try:
+        check_in = client.post(
+            "/api/people/my-attendance/check-in",
+            json={"mode": "Hybrid"},
+        )
+        assert check_in.status_code == 200, check_in.text
+
+        FrozenDateTime.current += timedelta(hours=2)
+        first_visit = client.post(
+            "/api/people/my-attendance/field-visits/start",
+            json={
+                "latitude": 18.5204,
+                "longitude": 73.8567,
+                "clientOrganization": "Community Center",
+                "visitPurpose": "Outreach",
+                "visitPhotoUrl": f"/api/uploads/{photo_name}",
+                "dailyReport": "Met with local families.",
+            },
+        )
+        assert first_visit.status_code == 200, first_visit.text
+
+        duplicate_start = client.post(
+            "/api/people/my-attendance/field-visits/start",
+            json={
+                "latitude": 18.5204,
+                "longitude": 73.8567,
+                "clientOrganization": "Community Center",
+                "visitPurpose": "Outreach",
+                "visitPhotoUrl": f"/api/uploads/{photo_name}",
+                "dailyReport": "Another visit.",
+            },
+        )
+        assert duplicate_start.status_code == 409
+        checkout_while_in_field = client.post("/api/people/my-attendance/check-out", json={})
+        assert checkout_while_in_field.status_code == 409
+
+        FrozenDateTime.current += timedelta(hours=1)
+        first_end = client.post(
+            "/api/people/my-attendance/field-visits/end",
+            json={"latitude": 18.5210, "longitude": 73.8570},
+        )
+        assert first_end.status_code == 200, first_end.text
+        assert first_end.json()["hoursWorked"] == 1
+
+        FrozenDateTime.current += timedelta(minutes=30)
+        second_visit = client.post(
+            "/api/people/my-attendance/field-visits/start",
+            json={
+                "latitude": 18.5204,
+                "longitude": 73.8567,
+                "clientOrganization": "Village Office",
+                "visitPurpose": "Follow-up",
+                "visitPhotoUrl": f"/api/uploads/{photo_name}",
+                "dailyReport": "Followed up on service requests.",
+            },
+        )
+        assert second_visit.status_code == 200, second_visit.text
+
+        FrozenDateTime.current += timedelta(hours=2)
+        second_end = client.post(
+            "/api/people/my-attendance/field-visits/end",
+            json={"latitude": 18.5210, "longitude": 73.8570},
+        )
+        assert second_end.status_code == 200, second_end.text
+        assert second_end.json()["hoursWorked"] == 2
+
+        FrozenDateTime.current += timedelta(hours=2, minutes=30)
+        check_out = client.post("/api/people/my-attendance/check-out", json={})
+        assert check_out.status_code == 200, check_out.text
+        assert check_out.json()["hoursWorked"] == 8
+        assert check_out.json()["officeHours"] == 5
+        assert check_out.json()["fieldHours"] == 3
+
+        own_snapshot = client.get("/api/people/my-attendance")
+        assert own_snapshot.status_code == 200, own_snapshot.text
+        own_record = own_snapshot.json()["record"]
+        assert own_record["officeHours"] == 5
+        assert own_record["fieldHours"] == 3
+        assert len(own_record["fieldVisits"]) == 2
+        assert own_record["fieldVisits"][0]["clientOrganization"] == "Community Center"
+        assert own_record["fieldVisits"][1]["clientOrganization"] == "Village Office"
+        assert client.get(
+            f"/api/people/hr/attendance-field-visits?attendanceIds={check_in.json()['recordId']}"
+        ).status_code == 403
+
+        with db_session_factory() as db:
+            attendance = db.execute(
+                text("SELECT attendance_mode, office_hours, field_hours FROM staff_attendance WHERE id = :id"),
+                {"id": check_in.json()["recordId"]},
+            ).one()
+        assert attendance == ("Hybrid", 5, 3)
+
+        with db_session_factory() as db:
+            db.query(User).filter_by(email="admin@ngo.org").one().role = "HR"
+            db.commit()
+        hr_visits = client.get(
+            f"/api/people/hr/attendance-field-visits?attendanceIds={check_in.json()['recordId']}"
+        )
+        assert hr_visits.status_code == 200, hr_visits.text
+        assert len(hr_visits.json()["items"]) == 2
+        assert hr_visits.json()["items"][0]["visitPurpose"] == "Outreach"
+        assert hr_visits.json()["items"][1]["visitPurpose"] == "Follow-up"
+    finally:
+        photo_path.unlink(missing_ok=True)
+
+
+def test_payroll_prorates_by_working_days_and_leaves_hr_only(client, db_session_factory):
+    _install_people_test_tables(db_session_factory)
+    _login_admin(client, db_session_factory)
+    staff_id = str(uuid4())
+    with db_session_factory() as db:
+        db.execute(
+            text(
+                """
+                INSERT INTO staff_profiles (id, employee_code, job_title, hired_on, salary, status, full_name)
+                VALUES (:id, 'EMP-PRORATED', 'Coordinator', '2028-02-27', 29000, 'Active', 'New Starter')
+                """
+            ),
+            {"id": staff_id},
+        )
+        db.commit()
+
+    denied = client.get(
+        f"/api/people/hr/payroll-deduction-summary?staffId={staff_id}&period=2028-02"
+    )
+    assert denied.status_code == 403
+    assert client.get("/api/staff").status_code == 403
+    assert client.get("/api/staff-payroll").status_code == 403
+
+    with db_session_factory() as db:
+        db.query(User).filter_by(email="admin@ngo.org").one().role = "HR"
+        db.commit()
+    summary = client.get(
+        f"/api/people/hr/payroll-deduction-summary?staffId={staff_id}&period=2028-02"
+    )
+    assert summary.status_code == 200, summary.text
+    assert summary.json()["calendarDaysInMonth"] == 29
+    assert summary.json()["employedDaysInMonth"] == 3
+    assert summary.json()["workingDaysInMonth"] == 25
+    assert summary.json()["employedWorkingDaysInMonth"] == 2
+    assert summary.json()["monthlySalary"] == 2320
+    assert summary.json()["perDaySalary"] == 1160
+    assert summary.json()["finalNetSalary"] == 2320
+    assert client.get("/api/staff").status_code == 200
+
+
+def test_day_finalization_marks_only_unmarked_active_employees_absent(db_session_factory):
+    _install_people_test_tables(db_session_factory)
+    day = date(2026, 1, 8)
+    unmarked_id, leave_id, present_id, inactive_id = [str(uuid4()) for _ in range(4)]
+    with db_session_factory() as db:
+        for staff_id, code, status in (
+            (unmarked_id, "EMP-UNMARKED", "Active"),
+            (leave_id, "EMP-LEAVE", "Active"),
+            (present_id, "EMP-PRESENT", "Active"),
+            (inactive_id, "EMP-INACTIVE", "Inactive"),
+        ):
+            db.execute(
+                text(
+                    """
+                    INSERT INTO staff_profiles (id, employee_code, job_title, status, full_name)
+                    VALUES (:id, :code, 'Coordinator', :status, :code)
+                    """
+                ),
+                {"id": staff_id, "code": code, "status": status},
+            )
+        db.execute(
+            text(
+                """
+                INSERT INTO staff_leave_applications
+                    (id, staff_id, leave_type, starts_on, ends_on, reason, status)
+                VALUES (:id, :staff_id, 'Annual', :day, :day, 'Approved', 'Approved')
+                """
+            ),
+            {"id": str(uuid4()), "staff_id": leave_id, "day": day.isoformat()},
+        )
+        db.execute(
+            text(
+                """
+                INSERT INTO staff_attendance (id, staff_id, attendance_date, status)
+                VALUES (:id, :staff_id, :day, 'Present')
+                """
+            ),
+            {"id": str(uuid4()), "staff_id": present_id, "day": day.isoformat()},
+        )
+        db.commit()
+
+        assert people_api_module.mark_staff_absences_for_day(db, day) == 1
+        attendance = db.execute(
+            text("SELECT staff_id, status FROM staff_attendance WHERE attendance_date = :day"),
+            {"day": day.isoformat()},
+        ).all()
+
+    assert {row.staff_id: row.status for row in attendance} == {
+        present_id: "Present",
+        unmarked_id: "Absent",
+    }
 
 
 def test_member_cannot_claim_staff_profile_by_unverified_email(client, db_session_factory):
@@ -1256,6 +1549,79 @@ def test_employee_and_intern_can_submit_only_their_own_pending_leave(
     assert invalid_range.status_code == 422
 
 
+def test_employee_leave_balances_group_approved_workdays_by_calendar_year(
+    client, db_session_factory, monkeypatch
+):
+    _install_people_test_tables(db_session_factory)
+    _login_admin(client, db_session_factory)
+
+    class FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            fixed = datetime(2026, 12, 9, 4, 30, tzinfo=timezone.utc)
+            return fixed if tz else fixed.replace(tzinfo=None)
+
+    monkeypatch.setattr(people_api_module, "datetime", FrozenDateTime)
+    staff_id = str(uuid4())
+    with db_session_factory() as db:
+        user = db.query(User).filter_by(email="admin@ngo.org").one()
+        user.role = "Employee"
+        db.execute(
+            text(
+                """
+                INSERT INTO staff_profiles (id, user_id, employee_code, job_title, status, full_name)
+                VALUES (:id, :user_id, 'EMP-LEAVE-BALANCE', 'Coordinator', 'Active', 'Leave Balance Employee')
+                """
+            ),
+            {"id": staff_id, "user_id": str(user.id)},
+        )
+        for leave_type, starts_on, ends_on, leave_status in (
+            ("Sick", "2026-12-07", "2026-12-08", "Approved"),
+            ("Medical", "2026-12-09", "2026-12-09", "Approved"),
+            ("Casual", "2026-12-10", "2026-12-11", "Approved"),
+            ("Sick", "2026-12-06", "2026-12-06", "Approved"),
+            ("Sick", "2026-12-25", "2026-12-25", "Approved"),
+            ("Sick", "2026-12-14", "2026-12-14", "Pending"),
+            ("Annual", "2026-12-15", "2026-12-15", "Approved"),
+            ("Sick", "2025-12-30", "2025-12-31", "Approved"),
+        ):
+            db.execute(
+                text(
+                    """
+                    INSERT INTO staff_leave_applications
+                        (id, staff_id, leave_type, starts_on, ends_on, reason, status)
+                    VALUES (:id, :staff_id, :leave_type, :starts_on, :ends_on, 'Test leave', :status)
+                    """
+                ),
+                {
+                    "id": str(uuid4()),
+                    "staff_id": staff_id,
+                    "leave_type": leave_type,
+                    "starts_on": starts_on,
+                    "ends_on": ends_on,
+                    "status": leave_status,
+                },
+            )
+        db.commit()
+
+    self_response = client.get("/api/people/my-leave-applications")
+    assert self_response.status_code == 200, self_response.text
+    expected_balances = {
+        "year": 2026,
+        "sick": {"allowance": 7, "approvedDays": 3, "remaining": 4, "overBy": 0},
+        "casual": {"allowance": 20, "approvedDays": 2, "remaining": 18, "overBy": 0},
+    }
+    assert self_response.json()["leaveBalances"] == expected_balances
+    assert client.get(f"/api/people/hr/employees/{staff_id}/leave-balances").status_code == 403
+
+    with db_session_factory() as db:
+        db.query(User).filter_by(email="admin@ngo.org").one().role = "HR"
+        db.commit()
+    hr_response = client.get(f"/api/people/hr/employees/{staff_id}/leave-balances")
+    assert hr_response.status_code == 200, hr_response.text
+    assert hr_response.json() == expected_balances
+
+
 def test_hr_can_review_intern_leave_application(client, db_session_factory):
     _install_people_test_tables(db_session_factory)
     _login_admin(client, db_session_factory)
@@ -1386,7 +1752,7 @@ def test_monthly_attendance_summary_counts_workdays_and_approved_leave(
     response = client.get("/api/people/my-attendance")
     assert response.status_code == 200, response.text
     summary = response.json()["monthlySummary"]
-    assert summary == {
+    assert {key: value for key, value in summary.items() if key != "dailyAttendance"} == {
         "month": "2026-01",
         "workingDaysElapsed": 6,
         "presentDays": 1,
@@ -1397,11 +1763,23 @@ def test_monthly_attendance_summary_counts_workdays_and_approved_leave(
         "unmarkedDays": 2,
         "attendanceRate": 30.0,
     }
+    assert [(entry["date"], entry["status"]) for entry in summary["dailyAttendance"]] == [
+        ("2026-01-01", "Not marked"),
+        ("2026-01-02", "Leave"),
+        ("2026-01-03", "Not marked"),
+        ("2026-01-04", "Holiday"),
+        ("2026-01-05", "Present"),
+        ("2026-01-06", "Half Day"),
+        ("2026-01-07", "Absent"),
+    ]
 
 
 def test_people_calendar_shows_approved_leave_instead_of_present_attendance(client, db_session_factory):
     _install_people_test_tables(db_session_factory)
     _login_admin(client, db_session_factory)
+    with db_session_factory() as db:
+        db.query(User).filter_by(email="admin@ngo.org").one().role = "HR"
+        db.commit()
     staff_id = str(uuid4())
     leave_start = date.today() + timedelta(days=1)
     leave_end = leave_start + timedelta(days=2)

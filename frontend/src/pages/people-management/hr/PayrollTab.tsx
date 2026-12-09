@@ -453,7 +453,10 @@ export default function PayrollTab({ employees, onRefreshStats }: Props) {
             <p className="font-bold text-slate-900">Attendance deduction calculation</p>
             <p className="mt-1">{deductionSummary.calculation}</p>
             <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
-              <span>Working days: <strong>{deductionSummary.totalWorkingDays}</strong></span>
+              <span>Working days in month: <strong>{deductionSummary.workingDaysInMonth}</strong></span>
+              <span>Salary proration: <strong>{deductionSummary.employedWorkingDaysInMonth} / {deductionSummary.workingDaysInMonth} working days</strong></span>
+              <span>Working days during employment: <strong>{deductionSummary.totalWorkingDays}</strong></span>
+              <span>Prorated base: <strong>₹{deductionSummary.monthlySalary.toLocaleString()}</strong></span>
               <span>Present: <strong>{deductionSummary.totalPresentDays}</strong></span>
               <span>Approved leave: <strong>{deductionSummary.approvedLeaveDays}</strong></span>
               <span>Unauthorized absent: <strong>{deductionSummary.unauthorizedAbsentDays}</strong></span>

@@ -24,7 +24,7 @@ from app.dependencies import CurrentUser, DbSession
 from app.schemas import to_camel
 
 router = APIRouter(prefix="/api", tags=["people management"])
-HR_ROLES = {"Admin", "Project Manager", "Staff", "HR"}
+HR_ROLES = {"HR"}
 TASK_STATUSES = {"Not Started", "In Progress", "On Hold", "Completed"}
 TASK_PRIORITIES = {"Low", "Medium", "High", "Critical"}
 OPPORTUNITY_TYPES = {"Job", "Internship", "Volunteer"}

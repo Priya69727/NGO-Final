@@ -76,7 +76,25 @@ export default function AttendanceTab({ employees, onRefreshStats, leaveOnly = f
       setInterns(internProfilesRes.items);
       if (!leaveOnly) {
         const attRes = await peopleApi.getStaffAttendance({ limit: 100 });
-        setAttendanceRecords(attRes.items);
+        const hybridAttendanceIds = attRes.items
+          .filter(record => record.attendanceMode === 'Hybrid')
+          .map(record => record.id);
+        if (hybridAttendanceIds.length > 0) {
+          const visitRes = await peopleApi.getStaffAttendanceFieldVisits(hybridAttendanceIds);
+          const visitsByAttendance = new Map<string, NonNullable<StaffAttendanceRecord['fieldVisits']>>();
+          for (const visit of visitRes.items) {
+            if (!visit.staffAttendanceId) continue;
+            const visits = visitsByAttendance.get(visit.staffAttendanceId) ?? [];
+            visits.push(visit);
+            visitsByAttendance.set(visit.staffAttendanceId, visits);
+          }
+          setAttendanceRecords(attRes.items.map(record => ({
+            ...record,
+            fieldVisits: visitsByAttendance.get(record.id) ?? [],
+          })));
+        } else {
+          setAttendanceRecords(attRes.items);
+        }
       }
     } catch (err: any) {
       setError(err?.message || 'Failed to load attendance and leave records.');
@@ -280,6 +298,9 @@ export default function AttendanceTab({ employees, onRefreshStats, leaveOnly = f
         const mapUrl = r.checkInLatitude != null && r.checkInLongitude != null
           ? `https://maps.google.com/?q=${r.checkInLatitude},${r.checkInLongitude}`
           : undefined;
+        const checkOutMapUrl = r.checkOutLatitude != null && r.checkOutLongitude != null
+          ? `https://maps.google.com/?q=${r.checkOutLatitude},${r.checkOutLongitude}`
+          : undefined;
         return (
           <div className="max-w-64 space-y-1 text-xs text-slate-600 dark:text-slate-300">
             {mapUrl && (
@@ -287,12 +308,53 @@ export default function AttendanceTab({ employees, onRefreshStats, leaveOnly = f
                 <MapPin size={12} /> Check-in GPS
               </a>
             )}
-            {r.attendanceMode === 'Field Visit' && (
+            {checkOutMapUrl && (
+              <a href={checkOutMapUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 font-semibold text-teal-700 hover:underline">
+                <MapPin size={12} /> Check-out GPS
+              </a>
+            )}
+            {(r.attendanceMode === 'Field Visit' || r.attendanceMode === 'Hybrid') && (
               <>
-                <div className="font-semibold text-slate-800 dark:text-slate-100">{r.clientOrganization || 'Field visit'}</div>
-                {r.visitPurpose && <div>{r.visitPurpose}</div>}
-                {r.dailyReport && <details className="cursor-pointer"><summary className="font-semibold text-teal-700">Daily report</summary><p className="mt-1 whitespace-pre-wrap">{r.dailyReport}</p></details>}
-                {r.visitPhotoUrl && <a href={r.visitPhotoUrl} target="_blank" rel="noreferrer" className="font-semibold text-teal-700 hover:underline">View visit photo</a>}
+                {r.attendanceMode === 'Hybrid' && (
+                  <div className="font-semibold text-teal-800">
+                    Office {Number(r.officeHours ?? 0).toFixed(2)}h · Field {Number(r.fieldHours ?? 0).toFixed(2)}h
+                  </div>
+                )}
+                {r.attendanceMode === 'Hybrid' && r.fieldVisits?.length ? (
+                  <details className="cursor-pointer">
+                    <summary className="font-semibold text-teal-700">{r.fieldVisits.length} field visit{r.fieldVisits.length === 1 ? '' : 's'}</summary>
+                    <div className="mt-2 space-y-3">
+                      {r.fieldVisits.map((visit, index) => {
+                        const startMap = `https://maps.google.com/?q=${visit.startLatitude},${visit.startLongitude}`;
+                        const endMap = visit.endLatitude != null && visit.endLongitude != null
+                          ? `https://maps.google.com/?q=${visit.endLatitude},${visit.endLongitude}`
+                          : undefined;
+                        return (
+                          <div key={visit.id} className="border-t border-slate-200 pt-2">
+                            <div className="font-semibold text-slate-800 dark:text-slate-100">
+                              {index + 1}. {visit.clientOrganization}
+                            </div>
+                            <div>{formatAttendanceTime(visit.startedAt)}–{formatAttendanceTime(visit.endedAt)}</div>
+                            <div>{visit.visitPurpose}</div>
+                            <div className="flex gap-2">
+                              <a href={startMap} target="_blank" rel="noreferrer" className="font-semibold text-teal-700 hover:underline">Start location</a>
+                              {endMap && <a href={endMap} target="_blank" rel="noreferrer" className="font-semibold text-teal-700 hover:underline">End location</a>}
+                              <a href={visit.visitPhotoUrl} target="_blank" rel="noreferrer" className="font-semibold text-teal-700 hover:underline">Photo</a>
+                            </div>
+                            {visit.dailyReport && <details><summary className="font-semibold text-teal-700">Visit report</summary><p className="mt-1 whitespace-pre-wrap">{visit.dailyReport}</p></details>}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </details>
+                ) : (
+                  <>
+                    <div className="font-semibold text-slate-800 dark:text-slate-100">{r.clientOrganization || 'Field visit'}</div>
+                    {r.visitPurpose && <div>{r.visitPurpose}</div>}
+                    {r.dailyReport && <details className="cursor-pointer"><summary className="font-semibold text-teal-700">Daily report</summary><p className="mt-1 whitespace-pre-wrap">{r.dailyReport}</p></details>}
+                    {r.visitPhotoUrl && <a href={r.visitPhotoUrl} target="_blank" rel="noreferrer" className="font-semibold text-teal-700 hover:underline">View visit photo</a>}
+                  </>
+                )}
               </>
             )}
             {!mapUrl && r.attendanceMode === 'Office' && r.checkIn && <span>Office check-in</span>}

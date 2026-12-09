@@ -15,6 +15,7 @@ import {
   type PeopleTaskStatus,
   type MyPeopleProfile,
   type MyLeaveApplication,
+  type EmployeeLeaveBalances,
   type StaffAttendanceRecord,
   type StaffProfile,
   type InternAttendanceRecord,
@@ -22,6 +23,7 @@ import {
   type VolunteerProfile,
 } from '../../services/peopleApi';
 import { Modal, PageHeader, PageTabs, SelectField, TextAreaField, TextField, ACCENT } from '../../components/people';
+import LeaveBalanceSummary from '../../components/people/LeaveBalanceSummary';
 import type { Project } from '../../types/project';
 import MyAttendancePage from './MyAttendancePage';
 
@@ -976,6 +978,7 @@ function MyProfileWorkspace() {
 
 function MyLeaveApplications({ personType }: { personType: MyPeopleProfile['personType'] }) {
   const [applications, setApplications] = useState<MyLeaveApplication[]>([]);
+  const [leaveBalances, setLeaveBalances] = useState<EmployeeLeaveBalances | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -991,6 +994,7 @@ function MyLeaveApplications({ personType }: { personType: MyPeopleProfile['pers
     try {
       const response = await peopleApi.getMyLeaveApplications();
       setApplications(response.items);
+      setLeaveBalances(response.leaveBalances);
     } catch (loadError) {
       setError(loadError instanceof Error ? loadError.message : 'Unable to load your leave applications.');
     } finally {
@@ -1029,6 +1033,11 @@ function MyLeaveApplications({ personType }: { personType: MyPeopleProfile['pers
         <h3 className="card-title">Leave applications</h3>
         <p className="mt-1 text-xs text-slate-500">Submit a request for HR review and track its status here.</p>
       </div>
+      {personType === 'Employee' && (
+        <div className="px-4 pt-4 sm:px-5">
+          <LeaveBalanceSummary balances={leaveBalances} loading={loading} />
+        </div>
+      )}
       <div className="grid gap-5 p-4 sm:p-5 lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)]">
         <form onSubmit={submitApplication} className="space-y-3">
           <label className="block text-xs font-semibold text-slate-700">
@@ -1069,30 +1078,44 @@ function MyLeaveApplications({ personType }: { personType: MyPeopleProfile['pers
 
         <div className="rounded-xl border border-slate-100">
           <div className="border-b border-slate-100 px-4 py-3">
-            <p className="text-xs font-bold uppercase tracking-[0.12em] text-slate-500">Your requests</p>
+            <p className="text-xs font-bold uppercase tracking-[0.12em] text-slate-500">Your leave profile</p>
           </div>
           {loading ? (
             <p role="status" className="p-4 text-sm text-slate-500">Loading leave history…</p>
           ) : applications.length ? (
-            <div className="divide-y divide-slate-100">
-              {applications.map(application => (
-                <article key={application.id} className="p-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <p className="text-sm font-bold text-slate-800">{application.leaveType}</p>
-                    <span className={`rounded-full px-2.5 py-1 text-[10px] font-bold ${
-                      application.status === 'Approved'
-                        ? 'bg-emerald-50 text-emerald-800'
-                        : application.status === 'Pending'
-                          ? 'bg-amber-50 text-amber-800'
-                          : 'bg-rose-50 text-rose-800'
-                    }`}>{application.status}</span>
+            <>
+              {applications.some(application => application.status === 'Approved') && (
+                <div className="border-b border-emerald-100 bg-emerald-50/70 px-4 py-3">
+                  <p className="text-[10px] font-bold uppercase tracking-[0.12em] text-emerald-800">Approved leave types</p>
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    {applications.filter(application => application.status === 'Approved').map(application => (
+                      <span key={application.id} className="rounded-full bg-white px-3 py-1 text-xs font-semibold text-emerald-900 ring-1 ring-emerald-200">
+                        {application.leaveType} · {application.startsOn} to {application.endsOn}
+                      </span>
+                    ))}
                   </div>
-                  <p className="mt-1 text-xs text-slate-500">{application.startsOn} → {application.endsOn} · {application.daysCount} working days</p>
-                  <p className="mt-2 whitespace-pre-wrap text-sm text-slate-600">{application.reason}</p>
-                  {application.decisionNotes && <p className="mt-2 text-xs text-slate-500">HR note: {application.decisionNotes}</p>}
-                </article>
-              ))}
-            </div>
+                </div>
+              )}
+              <div className="divide-y divide-slate-100">
+                {applications.map(application => (
+                  <article key={application.id} className="p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-sm font-bold text-slate-800">{application.leaveType}</p>
+                      <span className={`rounded-full px-2.5 py-1 text-[10px] font-bold ${
+                        application.status === 'Approved'
+                          ? 'bg-emerald-50 text-emerald-800'
+                          : application.status === 'Pending'
+                            ? 'bg-amber-50 text-amber-800'
+                            : 'bg-rose-50 text-rose-800'
+                      }`}>{application.status}</span>
+                    </div>
+                    <p className="mt-1 text-xs text-slate-500">{application.startsOn} → {application.endsOn} · {application.daysCount} working days</p>
+                    <p className="mt-2 whitespace-pre-wrap text-sm text-slate-600">{application.reason}</p>
+                    {application.decisionNotes && <p className="mt-2 text-xs text-slate-500">HR note: {application.decisionNotes}</p>}
+                  </article>
+                ))}
+              </div>
+            </>
           ) : (
             <p className="p-4 text-sm text-slate-500">You haven’t submitted a leave request yet.</p>
           )}
