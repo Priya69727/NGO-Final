@@ -225,8 +225,16 @@ export interface CampaignRecord {
   campaignCode: string | null;
   name: string;
   description: string;
+  causeCategory?: string;
+  campaignLead?: string;
+  targetDonors?: number;
+  taxBenefit80g?: boolean;
+  fundraisingChannels?: string;
   projectId: string | null;
+  projectName?: string;
   goalAmount: number;
+  raisedAmount?: number;
+  donationsCount?: number;
   currency: string;
   startsOn: string | null;
   endsOn: string | null;

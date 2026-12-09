@@ -30,12 +30,11 @@ from app.services.material_catalog import DAL_VARIETIES, MATERIAL_CATEGORIES, MA
 
 logger = logging.getLogger(__name__)
 
-# Keep standard CRUD routes for existing donor sub-resources untouched in records.py
+# Keep standard CRUD routes for remaining donor sub-resources in records.py; campaigns & grants use dedicated validation below
 router = build_resource_router(
     (
         "donors",
         "donor-occasions",
-        "campaigns",
         "donor-interactions",
     ),
     "donors",
@@ -1618,3 +1617,291 @@ def donor_management_reports(user: CurrentUser, db: DbSession):
         "donorByType": dash["donorSummary"]["byType"],
         "recentActivities": dash["recentActivities"],
     }
+
+
+CAMPAIGN_STATUSES = {"Upcoming", "Active", "Completed", "Paused"}
+_CAMPAIGN_STATUS_MAP = {s.lower(): s for s in CAMPAIGN_STATUSES}
+
+
+def _generate_campaign_code(db, campaigns_tbl: Table) -> str:
+    prefix = f"CMP-{date.today():%Y}"
+    for _ in range(10):
+        candidate = f"{prefix}-{secrets.randbelow(9000) + 1000}"
+        if "campaign_code" not in campaigns_tbl.c:
+            return candidate
+        exists_row = db.execute(
+            select(campaigns_tbl.c.id).where(campaigns_tbl.c.campaign_code == candidate)
+        ).first()
+        if exists_row is None:
+            return candidate
+    return f"{prefix}-{secrets.token_hex(3).upper()}"
+
+
+def _enrich_campaign_row(
+    row: dict[str, Any],
+    contrib_rows: list[dict[str, Any]],
+    project_map: dict[str, str],
+) -> dict[str, Any]:
+    serialized = _serialize(row)
+    cid = str(row["id"])
+    matched_contribs = [
+        c for c in contrib_rows
+        if str(c.get("campaign_id") or "") == cid and c.get("status") == "Received"
+    ]
+    raised = sum(
+        (Decimal(str(c.get("amount") or 0)) for c in matched_contribs),
+        Decimal(0),
+    )
+    proj_id = serialized.get("projectId")
+    serialized.setdefault("causeCategory", "General Relief")
+    serialized.setdefault("campaignLead", "")
+    serialized.setdefault("targetDonors", 0)
+    serialized.setdefault("taxBenefit80g", True)
+    serialized.setdefault("fundraisingChannels", "Online, CSR, Direct")
+    serialized["raisedAmount"] = float(raised)
+    serialized["donationsCount"] = len(matched_contribs)
+    serialized["projectName"] = project_map.get(str(proj_id), "") if proj_id else ""
+    return serialized
+
+
+def _prepare_campaign_values(
+    db,
+    campaigns_tbl: Table,
+    payload: dict[str, Any],
+    *,
+    existing: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    if not isinstance(payload, dict) or not payload:
+        raise HTTPException(status_code=422, detail="A non-empty JSON object is required.")
+
+    allowed_cols = {
+        "campaign_code",
+        "name",
+        "description",
+        "cause_category",
+        "campaign_lead",
+        "target_donors",
+        "tax_benefit_80g",
+        "fundraising_channels",
+        "project_id",
+        "goal_amount",
+        "currency",
+        "starts_on",
+        "ends_on",
+        "status",
+    }
+    protected = {"id", "created_at", "updated_at"}
+    values: dict[str, Any] = {}
+
+    for api_name, raw_val in payload.items():
+        col_name = _snake_case(api_name)
+        if col_name == "tax_benefit80g":
+            col_name = "tax_benefit_80g"
+        if col_name in protected:
+            raise HTTPException(status_code=422, detail=f"'{api_name}' cannot be changed.")
+        if col_name not in allowed_cols:
+            raise HTTPException(status_code=422, detail=f"Unknown field: '{api_name}'.")
+        if col_name not in campaigns_tbl.c:
+            continue
+
+        col = campaigns_tbl.c[col_name]
+        if col_name in {"starts_on", "ends_on"}:
+            values[col_name] = None if raw_val in (None, "") else _convert_col_value(col, raw_val)
+        elif col_name == "project_id":
+            if raw_val in (None, ""):
+                values[col_name] = None
+            else:
+                pid = _fk_value(col, raw_val)
+                projects_tbl = _get_table(db, "projects")
+                proj_exists = db.execute(select(projects_tbl.c.id).where(projects_tbl.c.id == pid)).first()
+                if proj_exists is None:
+                    raise HTTPException(status_code=422, detail="Selected linked project was not found.")
+                values[col_name] = pid
+        elif col_name == "currency":
+            cur = str(raw_val or "INR").strip().upper()
+            if not _CURRENCY_RE.fullmatch(cur):
+                raise HTTPException(status_code=422, detail="Currency must be a 3-letter ISO code such as INR, USD, EUR, or GBP.")
+            values[col_name] = cur
+        elif col_name == "status":
+            raw_status = str(raw_val or "").strip()
+            normalized = _CAMPAIGN_STATUS_MAP.get(raw_status.lower())
+            if normalized is None:
+                raise HTTPException(
+                    status_code=422,
+                    detail="Status must be one of: Active, Upcoming, Completed, or Paused.",
+                )
+            values[col_name] = normalized
+        elif col_name == "goal_amount":
+            try:
+                dec = Decimal(str(0 if raw_val in (None, "") else raw_val))
+            except (InvalidOperation, ValueError, TypeError) as exc:
+                raise HTTPException(status_code=422, detail="Goal amount must be a valid number.") from exc
+            if not dec.is_finite() or dec < 0:
+                raise HTTPException(status_code=422, detail="Goal amount cannot be negative.")
+            values[col_name] = dec
+        elif col_name == "target_donors":
+            if isinstance(raw_val, bool):
+                raise HTTPException(status_code=422, detail="Target donors must be a whole number.")
+            try:
+                count = int(0 if raw_val in (None, "") else raw_val)
+            except (ValueError, TypeError) as exc:
+                raise HTTPException(status_code=422, detail="Target donors must be a whole number.") from exc
+            if count < 0:
+                raise HTTPException(status_code=422, detail="Target donors cannot be negative.")
+            values[col_name] = count
+        elif col_name == "tax_benefit_80g":
+            if isinstance(raw_val, bool):
+                values[col_name] = raw_val
+            elif isinstance(raw_val, str):
+                values[col_name] = raw_val.strip().lower() in {"true", "1", "yes", "on"}
+            else:
+                values[col_name] = bool(raw_val)
+        elif col_name == "campaign_code":
+            code = str(raw_val or "").strip()
+            values[col_name] = code or None
+        else:
+            values[col_name] = "" if raw_val is None else str(raw_val).strip()
+
+    if existing is None:
+        name = values.get("name", "")
+        if not name:
+            raise HTTPException(status_code=422, detail="Campaign name is required.")
+        if "campaign_code" in campaigns_tbl.c and not values.get("campaign_code"):
+            values["campaign_code"] = _generate_campaign_code(db, campaigns_tbl)
+        values.setdefault("currency", "INR")
+        values.setdefault("status", "Active")
+        values.setdefault("goal_amount", Decimal("0"))
+    else:
+        if "name" in values and not values["name"]:
+            raise HTTPException(status_code=422, detail="Campaign name is required.")
+
+    effective_start = values.get("starts_on", existing.get("starts_on") if existing else None)
+    effective_end = values.get("ends_on", existing.get("ends_on") if existing else None)
+    if effective_start is not None and effective_end is not None and effective_end < effective_start:
+        raise HTTPException(status_code=422, detail="Campaign end date cannot be earlier than its start date.")
+
+    return values
+
+
+@router.get("/campaigns")
+def list_campaigns_endpoint(
+    user: CurrentUser,
+    db: DbSession,
+    status_filter: str | None = Query(default=None, alias="status"),
+    search: str | None = Query(default=None),
+    limit: int = Query(default=100, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+):
+    _require_role(user, DONOR_READ_ROLES)
+    campaigns_tbl = _get_table(db, "campaigns")
+    stmt = select(campaigns_tbl)
+    if status_filter:
+        stmt = stmt.where(campaigns_tbl.c.status == status_filter)
+    if search:
+        term = f"%{search.strip()}%"
+        conds = [campaigns_tbl.c.name.ilike(term)]
+        for col_name in ("campaign_code", "description", "cause_category", "campaign_lead"):
+            if col_name in campaigns_tbl.c:
+                conds.append(campaigns_tbl.c[col_name].ilike(term))
+        stmt = stmt.where(or_(*conds))
+    order_col = campaigns_tbl.c.created_at if "created_at" in campaigns_tbl.c else campaigns_tbl.c.name
+    rows = db.execute(stmt.order_by(order_col.desc()).limit(limit).offset(offset)).mappings().all()
+    contrib_rows = _safe_rows(db, "contributions")
+    project_map = {str(p["id"]): str(p.get("name") or "") for p in _safe_rows(db, "projects")}
+    items = [_enrich_campaign_row(dict(r), contrib_rows, project_map) for r in rows]
+    return {"items": items, "total": len(items), "limit": limit, "offset": offset}
+
+
+@router.get("/campaigns/{record_id}")
+def get_campaign_endpoint(record_id: str, user: CurrentUser, db: DbSession):
+    _require_role(user, DONOR_READ_ROLES)
+    campaigns_tbl = _get_table(db, "campaigns")
+    pk = _pk_value(campaigns_tbl.c.id, record_id)
+    row = db.execute(select(campaigns_tbl).where(campaigns_tbl.c.id == pk)).mappings().first()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Campaign not found.")
+    contrib_rows = _safe_rows(db, "contributions")
+    project_map = {str(p["id"]): str(p.get("name") or "") for p in _safe_rows(db, "projects")}
+    return _enrich_campaign_row(dict(row), contrib_rows, project_map)
+
+
+@router.post("/campaigns", status_code=status.HTTP_201_CREATED)
+def create_campaign_endpoint(payload: dict[str, Any], user: CurrentUser, db: DbSession):
+    _require_role(user, DONOR_WRITE_ROLES)
+    campaigns_tbl = _get_table(db, "campaigns")
+    values = _prepare_campaign_values(db, campaigns_tbl, payload)
+    if "id" in campaigns_tbl.c and campaigns_tbl.c.id.server_default is None:
+        values.setdefault("id", _new_pk(campaigns_tbl))
+
+    try:
+        created = dict(
+            db.execute(insert(campaigns_tbl).values(**values).returning(*campaigns_tbl.columns))
+            .mappings()
+            .one()
+        )
+        _record_audit(db, user, "create", "campaigns", str(created["id"]), {"fields": sorted(values)})
+        db.commit()
+    except IntegrityError as error:
+        db.rollback()
+        msg = str(getattr(error, "orig", error)).lower()
+        if "campaign_code" in msg:
+            raise HTTPException(status_code=409, detail="A campaign with this campaign code already exists.") from error
+        raise HTTPException(status_code=422, detail="One or more campaign fields are invalid or conflict with existing records.") from error
+    except (DataError, StatementError) as error:
+        db.rollback()
+        raise HTTPException(status_code=422, detail="One or more campaign fields have an invalid value.") from error
+
+    contrib_rows = _safe_rows(db, "contributions")
+    project_map = {str(p["id"]): str(p.get("name") or "") for p in _safe_rows(db, "projects")}
+    return _enrich_campaign_row(created, contrib_rows, project_map)
+
+
+@router.patch("/campaigns/{record_id}")
+def update_campaign_endpoint(record_id: str, payload: dict[str, Any], user: CurrentUser, db: DbSession):
+    _require_role(user, DONOR_WRITE_ROLES)
+    campaigns_tbl = _get_table(db, "campaigns")
+    pk = _pk_value(campaigns_tbl.c.id, record_id)
+    existing = db.execute(select(campaigns_tbl).where(campaigns_tbl.c.id == pk)).mappings().first()
+    if existing is None:
+        raise HTTPException(status_code=404, detail="Campaign not found.")
+
+    values = _prepare_campaign_values(db, campaigns_tbl, payload, existing=dict(existing))
+    if "updated_at" in campaigns_tbl.c:
+        values["updated_at"] = datetime.now(timezone.utc)
+
+    try:
+        updated = dict(
+            db.execute(
+                update(campaigns_tbl).where(campaigns_tbl.c.id == pk).values(**values).returning(*campaigns_tbl.columns)
+            )
+            .mappings()
+            .one()
+        )
+        _record_audit(db, user, "update", "campaigns", record_id, {"fields": sorted(values)})
+        db.commit()
+    except IntegrityError as error:
+        db.rollback()
+        msg = str(getattr(error, "orig", error)).lower()
+        if "campaign_code" in msg:
+            raise HTTPException(status_code=409, detail="A campaign with this campaign code already exists.") from error
+        raise HTTPException(status_code=422, detail="One or more campaign fields are invalid or conflict with existing records.") from error
+    except (DataError, StatementError) as error:
+        db.rollback()
+        raise HTTPException(status_code=422, detail="One or more campaign fields have an invalid value.") from error
+
+    contrib_rows = _safe_rows(db, "contributions")
+    project_map = {str(p["id"]): str(p.get("name") or "") for p in _safe_rows(db, "projects")}
+    return _enrich_campaign_row(updated, contrib_rows, project_map)
+
+
+@router.delete("/campaigns/{record_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_campaign_endpoint(record_id: str, user: CurrentUser, db: DbSession):
+    _require_role(user, DONOR_WRITE_ROLES)
+    campaigns_tbl = _get_table(db, "campaigns")
+    pk = _pk_value(campaigns_tbl.c.id, record_id)
+    deleted = db.execute(delete(campaigns_tbl).where(campaigns_tbl.c.id == pk).returning(campaigns_tbl.c.id)).first()
+    if deleted is None:
+        raise HTTPException(status_code=404, detail="Campaign not found.")
+    _record_audit(db, user, "delete", "campaigns", record_id, {})
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

@@ -40,6 +40,11 @@ def _install_donor_tables(db_session_factory):
             campaign_code TEXT UNIQUE,
             name TEXT NOT NULL,
             description TEXT NOT NULL DEFAULT '',
+            cause_category TEXT NOT NULL DEFAULT 'General Relief',
+            campaign_lead TEXT NOT NULL DEFAULT '',
+            target_donors INTEGER NOT NULL DEFAULT 0,
+            tax_benefit_80g BOOLEAN NOT NULL DEFAULT 1,
+            fundraising_channels TEXT NOT NULL DEFAULT 'Online, CSR, Direct',
             project_id TEXT,
             goal_amount NUMERIC NOT NULL DEFAULT 0,
             currency TEXT NOT NULL DEFAULT 'INR',
@@ -795,4 +800,78 @@ def test_placeholder_credentials_and_notification_status_endpoint(client, db_ses
     msg.set_content("Hello")
     with pytest.raises(RuntimeError, match="placeholder"):
         donor_email.send_smtp_message(msg)
+
+
+def test_campaign_crud_validation_and_ngo_fields(client, db_session_factory):
+    _install_donor_tables(db_session_factory)
+    _register_with_role(client, db_session_factory, "staff_cmp@example.org", "Staff")
+
+    # End date earlier than start date should return a clear 422 message
+    bad_dates = client.post(
+        "/api/campaigns",
+        json={
+            "name": "Winter Drive",
+            "goalAmount": 250000,
+            "currency": "INR",
+            "status": "Active",
+            "startsOn": "2026-12-20",
+            "endsOn": "2026-12-10",
+        },
+    )
+    assert bad_dates.status_code == 422
+    assert "earlier than its start date" in bad_dates.json()["detail"].lower()
+
+    # Negative goal amount rejected cleanly
+    bad_goal = client.post(
+        "/api/campaigns",
+        json={"name": "Bad Goal", "goalAmount": -100, "status": "Active"},
+    )
+    assert bad_goal.status_code == 422
+
+    # Valid campaign creation with blank campaignCode (auto-generated) & NGO fields
+    created = client.post(
+        "/api/campaigns",
+        json={
+            "name": "Winter Warmth Drive 2026",
+            "campaignCode": None,
+            "causeCategory": "Disaster Relief",
+            "campaignLead": "Priya Sharma",
+            "targetDonors": 120,
+            "taxBenefit80g": True,
+            "fundraisingChannels": "Online, CSR, Material Drive",
+            "goalAmount": 500000,
+            "currency": "INR",
+            "startsOn": "2026-12-01",
+            "endsOn": "2026-12-31",
+            "status": "Active",
+            "description": "Blankets and warm kits for 500 families.",
+        },
+    )
+    assert created.status_code == 201, created.text
+    camp = created.json()
+    assert camp["name"] == "Winter Warmth Drive 2026"
+    assert camp["campaignCode"].startswith("CMP-")
+    assert camp["causeCategory"] == "Disaster Relief"
+    assert camp["campaignLead"] == "Priya Sharma"
+    assert camp["targetDonors"] == 120
+    assert camp["taxBenefit80g"] is True
+    assert camp["fundraisingChannels"] == "Online, CSR, Material Drive"
+    assert camp["raisedAmount"] == 0.0
+
+    # List & patch campaign
+    listed = client.get("/api/campaigns", params={"status": "Active", "search": "Winter"})
+    assert listed.status_code == 200
+    assert len(listed.json()["items"]) == 1
+
+    patched = client.patch(
+        f"/api/campaigns/{camp['id']}",
+        json={"status": "Completed", "goalAmount": 600000},
+    )
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["status"] == "Completed"
+    assert patched.json()["goalAmount"] == pytest.approx(600000.0)
+
+    # Delete campaign
+    assert client.delete(f"/api/campaigns/{camp['id']}").status_code == 204
+
 
