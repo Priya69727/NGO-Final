@@ -27,7 +27,7 @@ const RULES: [prefix: string, roles: AppRole[]][] = [
   ['/people-management/attendance', [...PEOPLE_MANAGERS, 'Employee', 'Intern']],
   ['/people-management/hr', PEOPLE_MANAGERS],
   ['/people-management/interns', PEOPLE_MANAGERS],
-  ['/people-management/volunteers', PEOPLE_MANAGERS],
+  ['/people-management/volunteers', ['Admin', 'Project Manager', 'Staff', 'HR']],
   ['/occasions', ['Admin', 'Staff']],
   ['/engagement', ['Admin', 'Staff']],
   ['/outcomes', ['Admin', 'Staff']],

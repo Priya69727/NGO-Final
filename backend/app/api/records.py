@@ -72,6 +72,15 @@ RESOURCES = {
 
 READ_ROLES = {"Admin", "Project Manager", "Staff"}
 PEOPLE_READ_ROLES = {"HR"}
+VOLUNTEER_MANAGEMENT_ROLES = {"Admin", "Project Manager", "Staff", "HR"}
+VOLUNTEER_MANAGEMENT_RESOURCES = {
+    "volunteers",
+    "volunteer-applications",
+    "volunteer-assignments",
+    "volunteer-attendance",
+    "volunteer-feedback",
+    "volunteer-recognitions",
+}
 PEOPLE_RESOURCES = {
     "departments",
     "staff",
@@ -199,6 +208,18 @@ def _table(db, resource: str) -> Table:
 def _require_role(user, allowed: set[str]) -> None:
     if user.role not in allowed:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You do not have permission to perform this action.")
+
+
+def _read_roles(resource: str) -> set[str]:
+    if resource in VOLUNTEER_MANAGEMENT_RESOURCES:
+        return VOLUNTEER_MANAGEMENT_ROLES
+    return PEOPLE_READ_ROLES if resource in PEOPLE_RESOURCES else READ_ROLES
+
+
+def _write_roles(resource: str) -> set[str]:
+    if resource in VOLUNTEER_MANAGEMENT_RESOURCES:
+        return VOLUNTEER_MANAGEMENT_ROLES
+    return PEOPLE_READ_ROLES if resource in PEOPLE_RESOURCES else WRITE_ROLES.get(resource, set())
 
 
 def _convert_value(column, value: Any) -> Any:
@@ -419,6 +440,39 @@ def _validate_people_values(db, resource: str, table: Table, values: dict[str, A
         attendance_date = values.get("attendance_date")
         if attendance_date is not None and attendance_date > date.today():
             raise HTTPException(status_code=422, detail="Attendance cannot be recorded for a future date.")
+        if resource == "volunteer-attendance" and record_id is None and not values.get("assignment_id"):
+            raise HTTPException(
+                status_code=422,
+                detail="Volunteer attendance must be linked to an event or project assignment.",
+            )
+        if resource == "volunteer-attendance" and effective_values.get("assignment_id"):
+            assignment_t = _table(db, "volunteer-assignments")
+            assignment = db.execute(
+                select(assignment_t).where(
+                    assignment_t.c.id == _convert_value(assignment_t.c.id, effective_values["assignment_id"])
+                )
+            ).mappings().first()
+            if assignment is None or str(assignment["volunteer_id"]) != str(member_id):
+                raise HTTPException(status_code=422, detail="Select an assignment belonging to this volunteer.")
+            if assignment.get("status") in {"Pending", "Cancelled"}:
+                raise HTTPException(status_code=422, detail="Attendance can only be recorded for an active or completed assignment.")
+            assignment_day = assignment.get("ends_on") or assignment.get("starts_on")
+            if assignment_day is None:
+                raise HTTPException(status_code=422, detail="The assignment must have a scheduled date before attendance can be recorded.")
+            if isinstance(assignment_day, datetime):
+                assignment_day = assignment_day.date()
+            elif not isinstance(assignment_day, date):
+                assignment_day = date.fromisoformat(str(assignment_day)[:10])
+            if attendance_date is not None:
+                if isinstance(attendance_date, datetime):
+                    attendance_date = attendance_date.date()
+                elif not isinstance(attendance_date, date):
+                    attendance_date = date.fromisoformat(str(attendance_date)[:10])
+                if attendance_date != assignment_day:
+                    raise HTTPException(
+                        status_code=422,
+                        detail="Volunteer attendance date must match the assigned event or project date.",
+                    )
         if member_id is not None and attendance_date is not None:
             conditions = [
                 table.c[member_column] == member_id,
@@ -620,7 +674,7 @@ def list_records(
     sort: str | None = None,
     order: str = Query(default="asc", pattern="^(asc|desc)$"),
 ):
-    _require_role(user, PEOPLE_READ_ROLES if resource in PEOPLE_RESOURCES else READ_ROLES)
+    _require_role(user, _read_roles(resource))
     table = _table(db, resource)
     query = select(table)
     count_query = select(func.count()).select_from(table)
@@ -660,7 +714,7 @@ def list_records(
 
 
 def get_record(resource: str, record_id: str, user: CurrentUser, db: DbSession):
-    _require_role(user, PEOPLE_READ_ROLES if resource in PEOPLE_RESOURCES else READ_ROLES)
+    _require_role(user, _read_roles(resource))
     table = _table(db, resource)
     if len(table.primary_key.columns) != 1:
         raise HTTPException(status_code=501, detail="This resource does not support record lookup.")
@@ -673,8 +727,7 @@ def get_record(resource: str, record_id: str, user: CurrentUser, db: DbSession):
 
 
 def create_record(resource: str, payload: dict[str, Any], user: CurrentUser, db: DbSession):
-    allowed_roles = PEOPLE_READ_ROLES if resource in PEOPLE_RESOURCES else WRITE_ROLES.get(resource, set())
-    _require_role(user, allowed_roles)
+    _require_role(user, _write_roles(resource))
     table = _table(db, resource)
     values = _values(table, payload, inserting=True)
     _validate_people_values(db, resource, table, values)
@@ -721,8 +774,7 @@ def create_record(resource: str, payload: dict[str, Any], user: CurrentUser, db:
             detail="One or more fields have an invalid value.",
         ) from error
 def update_record(resource: str, record_id: str, payload: dict[str, Any], user: CurrentUser, db: DbSession):
-    allowed_roles = PEOPLE_READ_ROLES if resource in PEOPLE_RESOURCES else WRITE_ROLES.get(resource, set())
-    _require_role(user, allowed_roles)
+    _require_role(user, _write_roles(resource))
     table = _table(db, resource)
 
     if len(table.primary_key.columns) != 1:
@@ -826,8 +878,7 @@ def update_record(resource: str, record_id: str, payload: dict[str, Any], user: 
         ) from error
 
 def delete_record(resource: str, record_id: str, user: CurrentUser, db: DbSession):
-    allowed_roles = PEOPLE_READ_ROLES if resource in PEOPLE_RESOURCES else WRITE_ROLES.get(resource, set())
-    _require_role(user, allowed_roles)
+    _require_role(user, _write_roles(resource))
     table = _table(db, resource)
     if len(table.primary_key.columns) != 1:
         raise HTTPException(status_code=501, detail="This resource does not support record deletion.")

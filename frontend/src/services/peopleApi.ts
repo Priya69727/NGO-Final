@@ -8,6 +8,11 @@ export interface Department {
   createdAt?: string;
 }
 
+export interface HrProjectOption {
+  id: string;
+  name: string;
+}
+
 export interface HrDashboardData {
   totalEmployees: number;
   activeEmployees: number;
@@ -230,6 +235,7 @@ export interface MyAttendanceMonthlySummary {
   lateDays: number;
   halfDays: number;
   leaveDays: number;
+  leaveDaysByType: Array<{ leaveType: string; days: number }>;
   absentDays: number;
   unmarkedDays: number;
   attendanceRate: number;
@@ -320,6 +326,14 @@ export interface EmployeeLeaveBalances {
   year: number;
   sick: EmployeeLeaveBalanceBucket;
   casual: EmployeeLeaveBalanceBucket;
+}
+
+export interface EmployeeLeaveSummary {
+  year: number;
+  items: Array<{
+    staffId: string;
+    leaveDaysByType: Array<{ leaveType: string; days: number }>;
+  }>;
 }
 
 export interface SelfLeaveSubmission {
@@ -735,6 +749,7 @@ export const peopleApi = {
 
   // Staff Leaves
   getStaffLeaves: (params: Record<string, any> = {}) => apiList<StaffLeaveApplication>('staff-leave-applications', { limit: 200, ...params }),
+  getStaffLeaveSummary: () => apiRequest<EmployeeLeaveSummary>('/people/hr/employees/leave-summary'),
   getStaffLeaveBalances: (staffId: string) =>
     apiRequest<EmployeeLeaveBalances>(`/people/hr/employees/${encodeURIComponent(staffId)}/leave-balances`),
   submitStaffLeave: (data: Partial<StaffLeaveApplication>) => apiCreate<StaffLeaveApplication>('staff-leave-applications', data),
@@ -750,6 +765,7 @@ export const peopleApi = {
   getStaffPayroll: (params: Record<string, any> = {}) => apiList<StaffPayrollRecord>('staff-payroll', { limit: 200, ...params }),
   createStaffPayroll: (data: Partial<StaffPayrollRecord>) => apiCreate<StaffPayrollRecord>('staff-payroll', data),
   updateStaffPayroll: (id: string, data: Partial<StaffPayrollRecord>) => apiUpdate<StaffPayrollRecord>('staff-payroll', id, data),
+  getHrProjectOptions: () => apiRequest<{ items: HrProjectOption[] }>('/people/hr/project-options'),
   getPayrollDeductionSummary: (staffId: string, period: string) =>
     apiRequest<{
       employeeId: string;

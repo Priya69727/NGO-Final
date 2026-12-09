@@ -14,7 +14,15 @@ from fastapi.responses import FileResponse
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy import func, select, Table, MetaData, insert, update, or_, and_, desc, delete, text
 
-from app.api.records import build_resource_router, _table, _serialize, _record_audit, _require_role, _convert_value
+from app.api.records import (
+    build_resource_router,
+    _table,
+    _serialize,
+    _record_audit,
+    _require_role,
+    _convert_value,
+    VOLUNTEER_MANAGEMENT_ROLES,
+)
 from app.dependencies import CurrentUser, DbSession
 
 logger = logging.getLogger(__name__)
@@ -456,6 +464,17 @@ def get_payroll_deduction_summary(
     }
 
 
+@router.get("/people/hr/project-options", tags=["people management"])
+def get_hr_project_options(user: CurrentUser, db: DbSession):
+    _require_role(user, HR_ROLES)
+    rows = db.execute(
+        text("SELECT id, name FROM projects ORDER BY name")
+    ).mappings().all()
+    return {
+        "items": [{"id": str(row["id"]), "name": row["name"]} for row in rows]
+    }
+
+
 def _annual_leave_balances(db: DbSession, staff_id: Any, year: int) -> dict[str, Any]:
     year_start = date(year, 1, 1)
     year_end = date(year, 12, 31)
@@ -506,6 +525,54 @@ def _annual_leave_balances(db: DbSession, staff_id: Any, year: int) -> dict[str,
         "year": year,
         "sick": balance(7, len(approved_dates["sick"])),
         "casual": balance(20, len(approved_dates["casual"])),
+    }
+
+
+@router.get("/people/hr/employees/leave-summary", tags=["people management"])
+def get_hr_employee_leave_summary(user: CurrentUser, db: DbSession):
+    _require_role(user, HR_ROLES)
+    year = datetime.now(timezone.utc).astimezone(ATTENDANCE_TIMEZONE).date().year
+    year_start = date(year, 1, 1)
+    year_end = date(year, 12, 31)
+    leave_t = _table(db, "staff-leave-applications")
+    approved_leaves = db.execute(
+        select(leave_t.c.staff_id, leave_t.c.leave_type, leave_t.c.starts_on, leave_t.c.ends_on)
+        .where(leave_t.c.status == "Approved")
+        .where(leave_t.c.starts_on <= _convert_value(leave_t.c.starts_on, year_end.isoformat()))
+        .where(leave_t.c.ends_on >= _convert_value(leave_t.c.ends_on, year_start.isoformat()))
+    ).mappings().all()
+    days_by_employee: dict[str, dict[str, set[date]]] = {}
+
+    def as_date(value: Any) -> date:
+        if isinstance(value, datetime):
+            return value.date()
+        return value if isinstance(value, date) else date.fromisoformat(str(value)[:10])
+
+    for leave in approved_leaves:
+        leave_type = " ".join(str(leave["leave_type"] or "").split())
+        if not leave_type:
+            continue
+        starts_on = max(as_date(leave["starts_on"]), year_start)
+        ends_on = min(as_date(leave["ends_on"]), year_end)
+        leave_days = days_by_employee.setdefault(str(leave["staff_id"]), {}).setdefault(leave_type, set())
+        day = starts_on
+        while day <= ends_on:
+            if _attendance_day_status(day) is None:
+                leave_days.add(day)
+            day += timedelta(days=1)
+
+    return {
+        "year": year,
+        "items": [
+            {
+                "staffId": staff_id,
+                "leaveDaysByType": [
+                    {"leaveType": leave_type, "days": len(days)}
+                    for leave_type, days in sorted(types.items(), key=lambda item: item[0].casefold())
+                ],
+            }
+            for staff_id, types in sorted(days_by_employee.items())
+        ],
     }
 
 
@@ -774,6 +841,118 @@ def mark_staff_absences_for_day(db: DbSession, day: date) -> int:
     return inserted
 
 
+def mark_volunteer_absences_for_day(db: DbSession, day: date) -> int:
+    assignments_t = _table(db, "volunteer-assignments")
+    attendance_t = _table(db, "volunteer-attendance")
+    assignments = db.execute(
+        select(
+            assignments_t.c.id,
+            assignments_t.c.volunteer_id,
+            assignments_t.c.assignment_kind,
+            assignments_t.c.target_label,
+            assignments_t.c.starts_on,
+            assignments_t.c.ends_on,
+        )
+        .where(assignments_t.c.status.in_(("Active", "Completed")))
+    ).mappings().all()
+
+    due_assignments = []
+    for assignment in assignments:
+        scheduled_on = assignment.get("ends_on") or assignment.get("starts_on")
+        if scheduled_on is None:
+            continue
+        if isinstance(scheduled_on, datetime):
+            scheduled_on = scheduled_on.date()
+        elif not isinstance(scheduled_on, date):
+            scheduled_on = date.fromisoformat(str(scheduled_on)[:10])
+        if scheduled_on == day:
+            due_assignments.append((assignment, scheduled_on))
+
+    if not due_assignments:
+        return 0
+
+    assignment_ids = [assignment["id"] for assignment, _ in due_assignments]
+    already_marked = set(
+        db.scalars(
+            select(attendance_t.c.assignment_id).where(
+                attendance_t.c.assignment_id.in_(assignment_ids)
+            )
+            .where(
+                attendance_t.c.attendance_date
+                == _convert_value(attendance_t.c.attendance_date, day)
+            )
+        ).all()
+    )
+    dialect = db.get_bind().dialect.name
+    if dialect == "postgresql":
+        from sqlalchemy.dialects.postgresql import insert as dialect_insert
+    elif dialect == "sqlite":
+        from sqlalchemy.dialects.sqlite import insert as dialect_insert
+    else:
+        dialect_insert = insert
+
+    inserted = 0
+    for assignment, scheduled_on in due_assignments:
+        if assignment["id"] in already_marked:
+            continue
+        statement = dialect_insert(attendance_t).values(
+            id=_convert_value(attendance_t.c.id, str(uuid.uuid4())),
+            volunteer_id=assignment["volunteer_id"],
+            assignment_id=assignment["id"],
+            attendance_date=_convert_value(attendance_t.c.attendance_date, scheduled_on),
+            status="Absent",
+            hours=0,
+            assignment_kind=assignment["assignment_kind"],
+            target_label=assignment["target_label"] or "",
+            notes="Automatically marked absent after the assignment ended.",
+        )
+        if dialect in {"postgresql", "sqlite"}:
+            statement = statement.on_conflict_do_nothing(
+                index_elements=[
+                    attendance_t.c.volunteer_id,
+                    attendance_t.c.assignment_id,
+                    attendance_t.c.attendance_date,
+                ]
+            )
+        result = db.execute(statement)
+        inserted += result.rowcount or 0
+
+    db.commit()
+    return inserted
+
+
+def mark_overdue_volunteer_absences(db: DbSession, through_day: date) -> int:
+    assignments_t = _table(db, "volunteer-assignments")
+    scheduled_on = func.coalesce(assignments_t.c.ends_on, assignments_t.c.starts_on)
+    scheduled_days = db.scalars(
+        select(scheduled_on)
+        .distinct()
+        .where(assignments_t.c.status.in_(("Active", "Completed")))
+        .where(
+            or_(
+                and_(
+                    assignments_t.c.ends_on.is_not(None),
+                    assignments_t.c.ends_on <= _convert_value(assignments_t.c.ends_on, through_day.isoformat()),
+                ),
+                and_(
+                    assignments_t.c.ends_on.is_(None),
+                    assignments_t.c.starts_on.is_not(None),
+                    assignments_t.c.starts_on <= _convert_value(assignments_t.c.starts_on, through_day.isoformat()),
+                ),
+            )
+        )
+    ).all()
+
+    inserted = 0
+    for scheduled_day in scheduled_days:
+        if isinstance(scheduled_day, datetime):
+            scheduled_day = scheduled_day.date()
+        elif not isinstance(scheduled_day, date):
+            scheduled_day = date.fromisoformat(str(scheduled_day)[:10])
+        inserted += mark_volunteer_absences_for_day(db, scheduled_day)
+    return inserted
+
+
 def _monthly_attendance_summary(db: DbSession, person_type: str, profile: Any, attendance_resource: str, profile_key: str, today: date):
     month_start = today.replace(day=1)
     attendance_t = _table(db, attendance_resource)
@@ -819,13 +998,16 @@ def _monthly_attendance_summary(db: DbSession, person_type: str, profile: Any, a
         .where(leave_t.c.ends_on >= _convert_value(leave_t.c.ends_on, month_start.isoformat()))
     ).mappings().all()
     approved_leave_dates: set[date] = set()
+    leave_type_dates: dict[str, set[date]] = {}
     for leave in approved_leaves:
+        leave_type = str(leave.get("leave_type") or "").strip() or "Unspecified"
         leave_start = max(as_date(leave["starts_on"]), month_start)
         leave_end = min(as_date(leave["ends_on"]), today)
         current = leave_start
         while current <= leave_end:
             if current in working_dates:
                 approved_leave_dates.add(current)
+                leave_type_dates.setdefault(leave_type, set()).add(current)
             current += timedelta(days=1)
 
     present_dates = {
@@ -844,6 +1026,9 @@ def _monthly_attendance_summary(db: DbSession, person_type: str, profile: Any, a
         day for day, row in attendance_by_date.items()
         if day in working_dates and row.get("status") == "Leave"
     }
+    recorded_leave_dates = leave_dates - approved_leave_dates
+    if recorded_leave_dates:
+        leave_type_dates.setdefault("Unspecified", set()).update(recorded_leave_dates)
     absent_dates = {
         day for day, row in attendance_by_date.items()
         if day in working_dates and row.get("status") == "Absent"
@@ -888,6 +1073,11 @@ def _monthly_attendance_summary(db: DbSession, person_type: str, profile: Any, a
         "lateDays": len(late_dates - leave_dates),
         "halfDays": len(half_day_dates),
         "leaveDays": len(leave_dates),
+        "leaveDaysByType": [
+            {"leaveType": leave_type, "days": len(days)}
+            for leave_type, days in sorted(leave_type_dates.items(), key=lambda item: item[0].casefold())
+            if days
+        ],
         "absentDays": len(absent_dates),
         "unmarkedDays": len(working_dates - recorded_dates),
         "attendanceRate": round(attendance_score / expected_workdays * 100, 1) if expected_workdays else 0,
@@ -1011,8 +1201,6 @@ def check_in_my_attendance(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Check-in is not available on {holiday_reason.lower()}.",
         )
-    if payload.mode == "Office" and (payload.latitude is None or payload.longitude is None):
-        raise HTTPException(status_code=422, detail="Capture your current GPS location for an office check-in.")
     has_hybrid_check_in_evidence = payload.mode == "Hybrid" and any(
         (
             payload.latitude is not None,
@@ -1236,9 +1424,8 @@ def check_out_my_attendance(
     has_location = payload.latitude is not None and payload.longitude is not None
     if (payload.latitude is None) != (payload.longitude is None):
         raise HTTPException(status_code=422, detail="Provide both latitude and longitude for check-out.")
-    if attendance_mode in {"Office", "Field Visit"} and not has_location:
-        detail = "Capture your current GPS location for a field visit." if field_visit else "Capture your current GPS location for an office check-out."
-        raise HTTPException(status_code=422, detail=detail)
+    if field_visit and not has_location:
+        raise HTTPException(status_code=422, detail="Capture your current GPS location for a field visit.")
 
     check_in = record["check_in"]
     if isinstance(check_in, str):
@@ -1406,7 +1593,7 @@ def get_intern_dashboard(user: CurrentUser, db: DbSession):
 # -------------------------------------------------------------------------
 @router.get("/people/volunteer/dashboard", tags=["people management"])
 def get_volunteer_dashboard(user: CurrentUser, db: DbSession):
-    _require_role(user, PEOPLE_READ_ROLES)
+    _require_role(user, VOLUNTEER_MANAGEMENT_ROLES)
     vol_t = _table(db, "volunteers")
     app_t = _table(db, "volunteer-applications")
     assign_t = _table(db, "volunteer-assignments")
@@ -1708,7 +1895,7 @@ def get_intern_task_history(task_id: str, user: CurrentUser, db: DbSession):
 # -------------------------------------------------------------------------
 @router.post("/people/volunteer/approve-applicant", tags=["people management"])
 def approve_volunteer_applicant(payload: dict[str, Any], user: CurrentUser, db: DbSession):
-    _require_role(user, HR_ROLES)
+    _require_role(user, VOLUNTEER_MANAGEMENT_ROLES)
     application_id = payload.get("applicationId")
     if not application_id:
         raise HTTPException(status_code=422, detail="applicationId is required.")

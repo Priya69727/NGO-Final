@@ -9,6 +9,7 @@ import SkillsTab from './volunteer/SkillsTab';
 import PerformanceTab from './volunteer/PerformanceTab';
 import CertificatesTab from './volunteer/CertificatesTab';
 import ReportsTab from './volunteer/ReportsTab';
+import AttendanceTab from './volunteer/AttendanceTab';
 import { peopleApi, type VolunteerApplication, type VolunteerAssignment, type VolunteerAttendanceRecord, type VolunteerFeedbackRecord, type VolunteerProfile, type VolunteerRecognition } from '../../services/peopleApi';
 import { type AppStatus, type Assignment, type AttendanceRec, type Recognition, type VApplication, type Volunteer } from './volunteer/data';
 import type { RatingReview, RatingScores } from '../../lib/peopleRating';
@@ -18,6 +19,7 @@ const TABS = [
   { id: 'applications', label: 'Applications' },
   { id: 'list', label: 'Volunteer List' },
   { id: 'assignments', label: 'Assignments' },
+  { id: 'attendance', label: 'Attendance' },
   { id: 'skills', label: 'Skills & Availability' },
   { id: 'performance', label: 'Performance & Feedback' },
   { id: 'certificates', label: 'Certificates & Recognition' },
@@ -110,6 +112,8 @@ const assignmentView = (assignment: VolunteerAssignment): Assignment => ({
   targetId: (assignment.assignmentKind === 'Event' ? assignment.eventId : assignment.projectId) || undefined,
   role: assignment.roleTitle,
   date: displayDate(assignment.startsOn),
+  scheduledOn: assignment.startsOn,
+  endsOn: assignment.endsOn,
   status: assignment.status === 'Active' ? 'Ongoing' : assignment.status === 'Completed' ? 'Completed' : assignment.status === 'Cancelled' ? 'Cancelled' : 'Upcoming',
   responsibilities: assignment.responsibilities || '',
 });
@@ -117,9 +121,17 @@ const assignmentView = (assignment: VolunteerAssignment): Assignment => ({
 const attendanceView = (record: VolunteerAttendanceRecord): AttendanceRec => ({
   id: record.id,
   volunteerId: record.volunteerId,
+  assignmentId: record.assignmentId,
+  attendanceDate: record.attendanceDate,
   date: displayDate(record.attendanceDate),
-  kind: record.assignmentKind === 'Project' ? 'Project' : 'Event',
-  target: record.targetLabel || 'Volunteer activity',
+  kind: !record.assignmentId
+    ? 'Unlinked'
+    : record.assignmentKind === 'Project'
+      ? 'Project'
+      : record.assignmentKind === 'Event'
+        ? 'Event'
+        : 'Unlinked',
+  target: record.targetLabel || (record.assignmentId ? 'Volunteer activity' : 'No assignment linked'),
   status: record.status,
   hours: Number(record.hours || 0),
 });
@@ -202,7 +214,8 @@ export default function VolunteersPage() {
         projectId: assignment.kind === 'Project' ? assignment.targetId : null,
         eventId: assignment.kind === 'Event' ? assignment.targetId : null,
         roleTitle: assignment.role,
-        startsOn: apiDate(assignment.date),
+        startsOn: assignment.scheduledOn || apiDate(assignment.date),
+        endsOn: assignment.endsOn || null,
         status: assignmentStatus(assignment.status),
         assignmentKind: assignment.kind,
         targetLabel: assignment.target,
@@ -212,6 +225,30 @@ export default function VolunteersPage() {
       await loadData();
     } catch (actionError) {
       setError(actionError instanceof Error ? actionError.message : 'Failed to save volunteer assignment.');
+    }
+  };
+
+  const addAttendance = async (record: AttendanceRec) => {
+    const assignment = assignments.find(item => item.id === record.assignmentId);
+    const attendanceDate = assignment?.endsOn || assignment?.scheduledOn;
+    if (!assignment || !attendanceDate) {
+      setError('Choose an assignment with a scheduled date before marking attendance.');
+      return;
+    }
+    try {
+      await peopleApi.recordVolunteerAttendance({
+        volunteerId: assignment.volunteerId,
+        assignmentId: assignment.id,
+        attendanceDate,
+        assignmentKind: assignment.kind,
+        targetLabel: assignment.target,
+        status: record.status,
+        hours: record.hours,
+      });
+      setNotice(`Attendance saved for ${assignment.target}.`);
+      await loadData();
+    } catch (actionError) {
+      setError(actionError instanceof Error ? actionError.message : 'Failed to save volunteer attendance.');
     }
   };
 
@@ -271,7 +308,7 @@ export default function VolunteersPage() {
     <div className="flex flex-col gap-5">
       <PageHeader
         title="Volunteer Management"
-        subtitle="Manage volunteer applications, profiles, assignments, availability, performance and recognition. Attendance is in the shared workforce workspace."
+        subtitle="Manage volunteer applications, assignments, attendance, availability, performance and recognition."
         action={
           <button onClick={() => void loadData()} className="btn-secondary !p-2" title="Refresh volunteer data" disabled={loading}>
             <RefreshCw size={16} className={loading ? 'animate-spin' : ''} />
@@ -292,6 +329,7 @@ export default function VolunteersPage() {
       {tab === 'applications' && <ApplicationsTab applications={applications} volunteers={volunteers} onSet={setApplicationStatus} />}
       {tab === 'list' && <ListTab volunteers={volunteers} />}
       {tab === 'assignments' && <AssignmentsTab volunteers={volunteers} applications={applications} assignments={assignments} onAdd={addAssignment} onStatus={updateAssignmentStatus} />}
+      {tab === 'attendance' && <AttendanceTab volunteers={volunteers} assignments={assignments} records={records} onMark={addAttendance} />}
       {tab === 'skills' && <SkillsTab volunteers={volunteers} />}
       {tab === 'performance' && <PerformanceTab volunteers={volunteers} onFeedback={addFeedback} onRate={addRating} />}
       {tab === 'certificates' && <CertificatesTab volunteers={volunteers} items={recognitions} onAdd={addRecognition} />}

@@ -14,7 +14,7 @@ from app.dependencies import CurrentUser, DbSession
 
 router = APIRouter(prefix="/api/community", tags=["volunteer community"])
 PORTAL_ROLES = {"Member", "Volunteer"}
-ADMIN_ROLE = "Admin"
+MODERATOR_ROLES = {"Admin", "Project Manager"}
 MAX_IMAGE_BYTES = 2_000_000
 IMAGE_PATTERN = re.compile(r"^data:(image/(?:jpeg|png|webp|gif));base64,([A-Za-z0-9+/]*={0,2})$")
 
@@ -24,9 +24,9 @@ def _require_portal_user(user) -> None:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "The volunteer community is not available for this account.")
 
 
-def _require_admin(user) -> None:
-    if user.role != ADMIN_ROLE:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "Administrator access is required.")
+def _require_moderator(user) -> None:
+    if user.role not in MODERATOR_ROLES:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Community moderator access is required.")
 
 
 def _my_profile(db, user):
@@ -526,7 +526,7 @@ def update_notification_read(body: NotificationReadUpdate, user: CurrentUser, db
 
 @router.get("/admin/reports")
 def moderation_reports(user: CurrentUser, db: DbSession):
-    _require_admin(user)
+    _require_moderator(user)
     reports = db.execute(
         text(
             """SELECT r.id, r.post_id, r.reason, r.created_at,
@@ -555,7 +555,7 @@ def moderation_reports(user: CurrentUser, db: DbSession):
 
 @router.post("/admin/reports/{report_id}/decision")
 def decide_report(report_id: UUID, body: ReportDecision, user: CurrentUser, db: DbSession):
-    _require_admin(user)
+    _require_moderator(user)
     report = db.execute(
         text("SELECT id, post_id FROM community_post_reports WHERE id = :id AND status = 'pending'"),
         {"id": report_id},

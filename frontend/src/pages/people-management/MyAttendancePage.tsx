@@ -112,8 +112,8 @@ export default function MyAttendancePage({ embedded = false }: { embedded?: bool
   const handleCheckIn = async () => {
     setError('');
     const includesFieldVisit = selectedMode === 'Field Visit';
-    if (!gps) {
-      setError('Capture your current GPS location before checking in.');
+    if (includesFieldVisit && !gps) {
+      setError('Capture your current GPS location before checking in for a field visit.');
       return;
     }
     if (includesFieldVisit) {
@@ -142,8 +142,7 @@ export default function MyAttendancePage({ embedded = false }: { embedded?: bool
         : undefined;
       await peopleApi.checkInMyAttendance({
         mode: selectedMode,
-        latitude: gps.latitude,
-        longitude: gps.longitude,
+        ...(includesFieldVisit && gps ? gps : {}),
         clientOrganization: includesFieldVisit ? clientOrganization.trim() : '',
         visitPurpose: includesFieldVisit ? visitPurpose.trim() : '',
         visitPhotoUrl: upload?.url,
@@ -227,7 +226,7 @@ export default function MyAttendancePage({ embedded = false }: { embedded?: bool
   const handleCheckOut = async () => {
     setError('');
     const fieldVisit = record?.attendanceMode === 'Field Visit';
-    const requiresGps = fieldVisit || record?.attendanceMode === 'Office';
+    const requiresGps = fieldVisit;
     if (requiresGps && !gps) {
       setError('Capture your current GPS location before checking out.');
       return;
@@ -289,7 +288,7 @@ export default function MyAttendancePage({ embedded = false }: { embedded?: bool
               <p className="mt-3 max-w-lg text-sm leading-6 text-emerald-100/80">
                 {showDailyAttendance
                   ? 'Your date-by-date attendance records for this month.'
-                  : 'GPS is captured at check-in and check-out for office and field shifts. Field shifts also record the client, purpose, photo, and daily report.'}
+                    : 'Office shifts use simple check-in and check-out. Field shifts capture GPS and record the client, purpose, photo, and daily report.'}
               </p>
             </div>
             <div className="min-w-48 rounded-2xl border border-white/15 bg-white/5 px-4 py-3 backdrop-blur">
@@ -407,14 +406,14 @@ export default function MyAttendancePage({ embedded = false }: { embedded?: bool
                       photoPreview={photoPreview}
                     />
                   )}
-                  <LocationCapture gps={gps} gpsError={gpsError} onCapture={() => void captureGps()} />
+                  {selectedMode === 'Field Visit' && <LocationCapture gps={gps} gpsError={gpsError} onCapture={() => void captureGps()} />}
                   <button
                     type="button"
                     onClick={() => void handleCheckIn()}
                     disabled={busy || !snapshot.isWorkingDay}
                     className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#173d34] px-4 py-3.5 text-sm font-bold text-white transition hover:bg-[#225346] disabled:cursor-not-allowed disabled:opacity-50"
                   >
-                    <MapPin size={17} /> {busy ? 'Recording check-in…' : 'Check in now'}
+                    <Clock3 size={17} /> {busy ? 'Recording check-in…' : 'Check in now'}
                   </button>
                 </div>
               ) : !checkedOut ? (
@@ -423,7 +422,7 @@ export default function MyAttendancePage({ embedded = false }: { embedded?: bool
                     <TimeMark label="Checked in" value={formatTime(record?.checkIn)} />
                     <TimeMark label="Attendance status" value={record?.isLate ? 'Late · no pay penalty' : 'On time'} />
                   </div>
-                  {(record?.attendanceMode === 'Field Visit' || record?.attendanceMode === 'Office') && (
+                  {record?.attendanceMode === 'Field Visit' && (
                     <LocationCapture gps={gps} gpsError={gpsError} onCapture={() => void captureGps()} />
                   )}
                   {record?.attendanceMode === 'Hybrid' && (
@@ -518,14 +517,14 @@ export default function MyAttendancePage({ embedded = false }: { embedded?: bool
                   <FileText size={14} /> Today’s record
                 </div>
                 {!record ? (
-                  <p className="mt-4 text-sm leading-6 text-slate-500">Your check-in, GPS points, and work details will appear here after you start.</p>
+                  <p className="mt-4 text-sm leading-6 text-slate-500">Your check-in and work details will appear here after you start.</p>
                 ) : (
                   <div className="mt-4 space-y-4">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="font-serif text-xl text-[#173d34]">{record.attendanceMode || 'Office'}</span>
                       <span className="rounded-full bg-emerald-50 px-3 py-1 text-[11px] font-bold text-emerald-900">{record.status}</span>
                     </div>
-                    {(record.attendanceMode === 'Field Visit' || record.attendanceMode === 'Office') && (
+                    {record.attendanceMode === 'Field Visit' && (
                       <div className="space-y-2 text-sm">
                         <LocationRow label="Check-in GPS" value={record.checkInLocation} url={locationUrl(record.checkInLatitude, record.checkInLongitude)} />
                         {record.checkOut && <LocationRow label="Check-out GPS" value={record.checkOutLocation} url={locationUrl(record.checkOutLatitude, record.checkOutLongitude)} />}
@@ -608,7 +607,7 @@ export default function MyAttendancePage({ embedded = false }: { embedded?: bool
         )}
 
         <footer className="mt-8 flex items-center justify-center gap-2 text-[11px] text-slate-500">
-          <ShieldCheck size={13} /> GPS is recorded at check-in and check-out for office and field shifts.
+          <ShieldCheck size={13} /> GPS is recorded only for field shifts.
         </footer>
       </div>
     </main>
@@ -737,8 +736,41 @@ function MonthlyAttendanceSummary({
           </div>
         ))}
       </div>
+      <div className="mt-4">
+        <h3 className="text-[10px] font-bold uppercase tracking-[0.16em] text-slate-500">
+          Leave taken by type
+        </h3>
+        {summary.leaveDaysByType.length > 0 ? (
+          <div className="mt-2 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+            {summary.leaveDaysByType.map(item => (
+              <div key={item.leaveType} className="rounded-xl border border-amber-900/10 bg-amber-50/60 p-3.5">
+                <p className="text-[10px] font-bold uppercase tracking-[0.12em] text-amber-900/70">
+                  {item.leaveType}
+                </p>
+                <p className="mt-1 font-serif text-2xl text-amber-800">{item.days}</p>
+                <p className="mt-1 text-[10px] text-slate-500">
+                  {item.days === 1 ? 'approved day' : 'approved days'} this month
+                </p>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className="mt-2 rounded-xl bg-[#f7f7f1] px-3.5 py-3 text-xs text-slate-500">
+            No approved leave days this month.
+          </p>
+        )}
+        <div className="mt-3 rounded-xl border border-sky-900/10 bg-sky-50/60 p-3.5">
+          <p className="text-[10px] font-bold uppercase tracking-[0.12em] text-sky-900/70">
+            Attendance not marked · not leave
+          </p>
+          <p className="mt-1 font-serif text-2xl text-sky-800">{summary.unmarkedDays}</p>
+          <p className="mt-1 text-[10px] text-slate-500">
+            Finalized absences may affect payroll separately.
+          </p>
+        </div>
+      </div>
       <p className="mt-3 text-[11px] text-slate-500">
-        {summary.workingDaysElapsed} working days elapsed · {summary.unmarkedDays} not yet marked. Sundays and national holidays are excluded.
+        {summary.workingDaysElapsed} working days elapsed. Sundays and national holidays are excluded.
       </p>
       <button
         type="button"

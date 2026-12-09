@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { CalendarDays, ChevronLeft, ChevronRight, Clock3, Filter, Plus, Search, Users, X } from 'lucide-react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import { getProjects } from '../../services/projectApi';
 import { useAuth } from '../../context/AuthContext';
 import { getIndianNationalHolidays } from '../../data/nationalHolidays';
 import {
   peopleApi,
   type Department,
+  type HrProjectOption,
   type InternProfile,
   type PeopleAssigneeType,
   type PeopleCalendarEvent,
@@ -20,11 +20,11 @@ import {
   type StaffProfile,
   type InternAttendanceRecord,
   type VolunteerAttendanceRecord,
+  type VolunteerAssignment,
   type VolunteerProfile,
 } from '../../services/peopleApi';
 import { Modal, PageHeader, PageTabs, SelectField, TextAreaField, TextField, ACCENT } from '../../components/people';
 import LeaveBalanceSummary from '../../components/people/LeaveBalanceSummary';
-import type { Project } from '../../types/project';
 import MyAttendancePage from './MyAttendancePage';
 
 type ViewMode = 'month' | 'week' | 'day';
@@ -38,7 +38,18 @@ type AttendanceEntry = {
   status: string;
   departmentId?: string | null;
   hours?: number;
+  assignmentId?: string | null;
+  assignmentKind?: string;
+  targetLabel?: string;
   record: StaffAttendanceRecord | InternAttendanceRecord | VolunteerAttendanceRecord;
+};
+type MissingAttendanceEntry = {
+  id: string;
+  personName: string;
+  personType: PeopleAssigneeType;
+  targetLabel: string;
+  assignmentKind: string;
+  attendanceDate: string;
 };
 
 const today = () => localDateKey(new Date());
@@ -114,7 +125,7 @@ function TaskForm({
   task: PeopleTask | null;
   people: PersonOption[];
   departments: Department[];
-  projects: Project[];
+  projects: HrProjectOption[];
 }) {
   const initialAssignee = task
     ? task.staffId ? `Employee:${task.staffId}` : task.internId ? `Intern:${task.internId}` : `Volunteer:${task.volunteerId}`
@@ -511,7 +522,7 @@ function TaskManager({ participantView = false }: { participantView?: boolean })
   const [tasks, setTasks] = useState<PeopleTask[]>([]);
   const [people, setPeople] = useState<PersonOption[]>([]);
   const [departments, setDepartments] = useState<Department[]>([]);
-  const [projects, setProjects] = useState<Project[]>([]);
+  const [projects, setProjects] = useState<HrProjectOption[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [search, setSearch] = useState('');
@@ -543,7 +554,7 @@ function TaskManager({ participantView = false }: { participantView?: boolean })
         peopleApi.getEmployees({ limit: 200 }),
         peopleApi.getInternProfiles({ limit: 200 }),
         peopleApi.getVolunteers({ limit: 200 }),
-        getProjects({ tab: 'all' }),
+        peopleApi.getHrProjectOptions(),
       ]);
       setTasks(taskResponse.items);
       setDepartments(departmentResponse.items);
@@ -646,6 +657,7 @@ function AttendanceWorkspace() {
   const validLinkedDate = linkedDate && /^\d{4}-\d{2}-\d{2}$/.test(linkedDate) ? linkedDate : null;
   const [people, setPeople] = useState<PersonOption[]>([]);
   const [departments, setDepartments] = useState<Department[]>([]);
+  const [assignments, setAssignments] = useState<VolunteerAssignment[]>([]);
   const [entries, setEntries] = useState<AttendanceEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -659,6 +671,8 @@ function AttendanceWorkspace() {
   const [date, setDate] = useState(validLinkedDate ?? today());
   const [newType, setNewType] = useState<PeopleAssigneeType>('Employee');
   const [newPersonId, setNewPersonId] = useState('');
+  const [newVolunteerId, setNewVolunteerId] = useState('');
+  const [newAssignmentId, setNewAssignmentId] = useState('');
   const [newStatus, setNewStatus] = useState('Present');
   const [hours, setHours] = useState('0');
   const [saving, setSaving] = useState(false);
@@ -667,7 +681,7 @@ function AttendanceWorkspace() {
     setLoading(true);
     setError('');
     try {
-      const [departmentResult, employeeResult, internResult, volunteerResult, staffAttendance, internAttendance, volunteerAttendance] = await Promise.all([
+      const [departmentResult, employeeResult, internResult, volunteerResult, staffAttendance, internAttendance, volunteerAttendance, assignmentResult] = await Promise.all([
         peopleApi.getDepartments(),
         peopleApi.getEmployees({ limit: 200 }),
         peopleApi.getInternProfiles({ limit: 200 }),
@@ -675,8 +689,10 @@ function AttendanceWorkspace() {
         peopleApi.getStaffAttendance({ limit: 200 }),
         peopleApi.getInternAttendance({ limit: 200 }),
         peopleApi.getVolunteerAttendance({ limit: 200 }),
+        peopleApi.getVolunteerAssignments({ limit: 200 }),
       ]);
       setDepartments(departmentResult.items);
+      setAssignments(assignmentResult.items);
       const peopleList: PersonOption[] = [
         ...employeeResult.items.map(person => ({ id: person.id, type: 'Employee' as const, name: person.fullName, code: person.employeeCode, departmentId: person.departmentId })),
         ...internResult.items.map(person => ({ id: person.id, type: 'Intern' as const, name: person.fullName ?? person.internCode ?? 'Intern', code: person.internCode, departmentId: person.departmentId })),
@@ -686,7 +702,7 @@ function AttendanceWorkspace() {
       setEntries([
         ...staffAttendance.items.map(record => ({ id: record.id, personId: record.staffId, personType: 'Employee' as const, personName: getPersonName(record.staffId, 'Employee', peopleList), attendanceDate: record.attendanceDate, status: record.status, hours: record.hoursWorked, departmentId: peopleList.find(person => person.id === record.staffId && person.type === 'Employee')?.departmentId, record })),
         ...internAttendance.items.map(record => ({ id: record.id, personId: record.internId, personType: 'Intern' as const, personName: getPersonName(record.internId, 'Intern', peopleList), attendanceDate: record.attendanceDate, status: record.status, hours: record.hoursWorked, departmentId: peopleList.find(person => person.id === record.internId && person.type === 'Intern')?.departmentId, record })),
-        ...volunteerAttendance.items.map(record => ({ id: record.id, personId: record.volunteerId, personType: 'Volunteer' as const, personName: getPersonName(record.volunteerId, 'Volunteer', peopleList), attendanceDate: record.attendanceDate, status: record.status, hours: record.hours, record })),
+        ...volunteerAttendance.items.map(record => ({ id: record.id, personId: record.volunteerId, personType: 'Volunteer' as const, personName: getPersonName(record.volunteerId, 'Volunteer', peopleList), attendanceDate: record.attendanceDate, status: record.status, hours: record.hours, assignmentId: record.assignmentId, assignmentKind: record.assignmentKind, targetLabel: record.targetLabel, record })),
       ]);
     } catch (loadError) {
       setError(loadError instanceof Error ? loadError.message : 'Unable to load attendance records.');
@@ -708,29 +724,81 @@ function AttendanceWorkspace() {
     (!personId || person.id === personId) &&
     (!departmentFilter || person.departmentId === departmentFilter)
   );
+  const dailyPeople = activePeople.filter(person => person.type !== 'Volunteer');
+  const eligibleVolunteerAssignments = assignments.filter(assignment =>
+    ['Active', 'Completed'].includes(assignment.status) &&
+    Boolean(assignment.endsOn || assignment.startsOn),
+  );
   const dateEntries = entries.filter(entry =>
     entry.attendanceDate === date &&
     (!personType || entry.personType === personType) &&
     (!personId || entry.personId === personId) &&
     (!departmentFilter || entry.departmentId === departmentFilter)
   );
-  const missing = activePeople.filter(person => !dateEntries.some(entry => entry.personId === person.id && entry.personType === person.type));
+  const missing: MissingAttendanceEntry[] = [
+    ...dailyPeople
+      .filter(person => !dateEntries.some(entry => entry.personId === person.id && entry.personType === person.type))
+      .map(person => ({
+        id: `${person.type}:${person.id}`,
+        personName: person.name,
+        personType: person.type,
+        targetLabel: 'Daily attendance',
+        assignmentKind: 'Daily',
+        attendanceDate: date,
+      })),
+    ...assignments
+      .filter(assignment => {
+        const scheduledOn = assignment.endsOn || assignment.startsOn;
+        return (
+          scheduledOn === date &&
+          scheduledOn < today() &&
+          ['Active', 'Completed'].includes(assignment.status) &&
+          (!personType || personType === 'Volunteer') &&
+          (!personId || assignment.volunteerId === personId) &&
+          !entries.some(entry =>
+            entry.assignmentId === assignment.id &&
+            entry.attendanceDate === scheduledOn,
+          )
+        );
+      })
+      .map(assignment => ({
+        id: `assignment:${assignment.id}`,
+        personName: getPersonName(assignment.volunteerId, 'Volunteer', people),
+        personType: 'Volunteer' as const,
+        targetLabel: assignment.targetLabel || assignment.projectId || assignment.eventId || 'Assignment',
+        assignmentKind: assignment.assignmentKind || 'Project',
+        attendanceDate: assignment.endsOn || assignment.startsOn || date,
+      })),
+  ];
   const statuses = ['Present', 'Absent', 'Half Day', 'Leave', 'Holiday', 'Late'];
   const totals = statuses.map(status => ({ status, count: filtered.filter(entry => entry.status === status).length }));
 
   const recordAttendance = async () => {
     setError('');
     setNotice('');
-    if (!newPersonId) { setError('Select a person before recording attendance.'); return; }
+    const selectedAssignment = assignments.find(assignment => assignment.id === newAssignmentId);
+    if (newType === 'Volunteer' && !newVolunteerId) { setError('Select a volunteer before recording attendance.'); return; }
+    if (newType === 'Volunteer' && (!selectedAssignment || selectedAssignment.volunteerId !== newVolunteerId)) { setError('Select an event or project assignment for the selected volunteer.'); return; }
+    if (newType !== 'Volunteer' && !newPersonId) { setError('Select a person before recording attendance.'); return; }
     if (!date) { setError('Attendance date is required.'); return; }
     if (date > today()) { setError('Attendance cannot be recorded for a future date.'); return; }
-    const duplicate = entries.find(entry => entry.personId === newPersonId && entry.personType === newType && entry.attendanceDate === date);
+    const duplicate = newType === 'Volunteer'
+      ? entries.find(entry => entry.assignmentId === newAssignmentId && entry.attendanceDate === (selectedAssignment?.endsOn || selectedAssignment?.startsOn))
+      : entries.find(entry => entry.personId === newPersonId && entry.personType === newType && entry.attendanceDate === date);
     if (duplicate) { setError(`Attendance already exists for ${duplicate.personName} on ${date}.`); return; }
     setSaving(true);
     try {
       if (newType === 'Employee') await peopleApi.recordStaffAttendance({ staffId: newPersonId, attendanceDate: date, status: newStatus as StaffAttendanceRecord['status'] });
       else if (newType === 'Intern') await peopleApi.recordInternAttendance({ internId: newPersonId, attendanceDate: date, status: newStatus as InternAttendanceRecord['status'] });
-      else await peopleApi.recordVolunteerAttendance({ volunteerId: newPersonId, attendanceDate: date, status: newStatus as VolunteerAttendanceRecord['status'], hours: Number(hours) || 0 });
+      else if (selectedAssignment) await peopleApi.recordVolunteerAttendance({
+        volunteerId: newVolunteerId,
+        assignmentId: selectedAssignment.id,
+        assignmentKind: selectedAssignment.assignmentKind,
+        targetLabel: selectedAssignment.targetLabel,
+        attendanceDate: selectedAssignment.endsOn || selectedAssignment.startsOn || date,
+        status: newStatus as VolunteerAttendanceRecord['status'],
+        hours: newStatus === 'Absent' ? 0 : Number(hours) || 0,
+      });
       setNotice('Attendance saved to the database.');
       await load();
     } catch (saveError) {
@@ -742,15 +810,54 @@ function AttendanceWorkspace() {
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-end justify-between gap-3"><div><p className="text-sm text-slate-500">Attendance records for employees, interns, and volunteers</p><h2 className="mt-1 text-xl font-black text-slate-900">Attendance overview</h2></div><div className="text-xs text-slate-500">{filtered.length} records in selected period</div></div>
+      <div className="flex flex-wrap items-end justify-between gap-3"><div><p className="text-sm text-slate-500">Daily attendance for employees and interns; event/project attendance for volunteers</p><h2 className="mt-1 text-xl font-black text-slate-900">Attendance overview</h2></div><div className="text-xs text-slate-500">{filtered.length} records in selected period</div></div>
       {error && <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700">{error}</div>}
       {notice && <div role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">{notice}</div>}
       <section className="card p-4">
         <div className="mb-3 flex items-center gap-2 font-bold text-slate-800"><Filter size={16} className="text-teal-700" /> Record attendance</div>
-        <div className="grid grid-cols-1 items-end gap-3 md:grid-cols-3 lg:grid-cols-6">
-          <SelectField label="Person type" value={newType} onChange={value => { setNewType(value as PeopleAssigneeType); setNewPersonId(''); }} options={['Employee', 'Intern', 'Volunteer']} />
-          <SelectField label="Person" required value={newPersonId} onChange={setNewPersonId} options={[{ label: 'Choose person…', value: '' }, ...people.filter(person => person.type === newType).map(person => ({ label: peopleLabel(person), value: person.id }))]} />
-          <TextField label="Date" type="date" required value={date} onChange={setDate} />
+        <div className="grid grid-cols-1 items-end gap-3 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-7">
+          <SelectField label="Person type" value={newType} onChange={value => { setNewType(value as PeopleAssigneeType); setNewPersonId(''); setNewVolunteerId(''); setNewAssignmentId(''); }} options={['Employee', 'Intern', 'Volunteer']} />
+          {newType === 'Volunteer' ? (
+            <SelectField
+              label="Volunteer"
+              required
+              value={newVolunteerId}
+              onChange={value => { setNewVolunteerId(value); setNewAssignmentId(''); }}
+              options={[
+                { label: 'Choose volunteer…', value: '' },
+                ...people.filter(person => person.type === 'Volunteer').map(person => ({ label: peopleLabel(person), value: person.id })),
+              ]}
+            />
+          ) : null}
+          {newType === 'Volunteer' ? (
+            <SelectField
+              label="Event / project assignment"
+              required
+              value={newAssignmentId}
+              onChange={value => {
+                const assignment = assignments.find(item => item.id === value);
+                setNewAssignmentId(value);
+                setDate(assignment?.endsOn || assignment?.startsOn || today());
+              }}
+              disabled={!newVolunteerId}
+              options={[
+                { label: newVolunteerId ? 'Choose assignment…' : 'Select a volunteer first', value: '' },
+                ...eligibleVolunteerAssignments
+                  .filter(assignment => assignment.volunteerId === newVolunteerId)
+                  .map(assignment => ({
+                    label: `${assignment.assignmentKind || 'Project'} · ${assignment.targetLabel || assignment.projectId || assignment.eventId || 'Assignment'}`,
+                    value: assignment.id,
+                  })),
+              ]}
+            />
+          ) : (
+            <SelectField label="Person" required value={newPersonId} onChange={setNewPersonId} options={[{ label: 'Choose person…', value: '' }, ...people.filter(person => person.type === newType).map(person => ({ label: peopleLabel(person), value: person.id }))]} />
+          )}
+          {newType === 'Volunteer' ? (
+            <div className="pb-2 text-xs text-slate-600">
+              {newAssignmentId ? `Scheduled date: ${dateLabel(date, { month: 'short', day: 'numeric', year: 'numeric' })}` : 'Attendance is linked to an assignment.'}
+            </div>
+          ) : <TextField label="Date" type="date" required value={date} onChange={setDate} />}
           <SelectField label="Status" value={newStatus} onChange={setNewStatus} options={statuses} />
           {newType === 'Volunteer' ? <TextField label="Hours" type="number" step="0.5" value={hours} onChange={setHours} /> : <div />}
           <button className="btn-primary" onClick={() => void recordAttendance()} disabled={saving}>{saving ? 'Saving…' : 'Save attendance'}</button>
@@ -768,13 +875,32 @@ function AttendanceWorkspace() {
         <SelectField label="Status" value={statusFilter} onChange={setStatusFilter} options={[{ label: 'All statuses', value: '' }, ...statuses]} />
       </section>
       <section className="card overflow-hidden">
-        <div className="card-header flex flex-wrap items-center justify-between gap-2"><div><h3 className="card-title">Missing attendance · {dateLabel(date, { month: 'long', day: 'numeric', year: 'numeric' })}</h3><p className="text-xs text-slate-500">{missing.length} people have no record for this date.</p></div><label className="text-xs font-semibold text-slate-600">Check date <input className="form-input ml-2 inline-block w-auto" type="date" value={date} onChange={event => setDate(event.target.value)} /></label></div>
-        {missing.length ? <div className="flex flex-wrap gap-2 p-4">{missing.map(person => <span key={`${person.type}:${person.id}`} className="rounded-full bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900">{person.name} · {person.type}</span>)}</div> : <p className="p-4 text-sm text-slate-500">All listed people have attendance recorded for this date.</p>}
+        <div className="card-header flex flex-wrap items-center justify-between gap-2"><div><h3 className="card-title">Missing attendance · {dateLabel(date, { month: 'long', day: 'numeric', year: 'numeric' })}</h3><p className="text-xs text-slate-500">{missing.length} people or assignments have no record for this date.</p></div><label className="text-xs font-semibold text-slate-600">Check date <input className="form-input ml-2 inline-block w-auto" type="date" value={date} onChange={event => setDate(event.target.value)} /></label></div>
+        {missing.length ? (
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[640px] text-left text-sm">
+              <thead className="bg-slate-50 text-[11px] uppercase tracking-wide text-slate-500">
+                <tr>{['Person', 'Type', 'Event / project', 'Date', 'Status'].map(header => <th key={header} className="px-4 py-3">{header}</th>)}</tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {missing.map(item => (
+                  <tr key={item.id}>
+                    <td className="px-4 py-3 font-semibold text-slate-800">{item.personName}</td>
+                    <td className="px-4 py-3 text-slate-600">{item.personType}</td>
+                    <td className="px-4 py-3 text-slate-600">{item.targetLabel}</td>
+                    <td className="px-4 py-3 text-slate-600">{dateLabel(item.attendanceDate, { month: 'short', day: 'numeric', year: 'numeric' })}</td>
+                    <td className="px-4 py-3"><span className="rounded-full bg-amber-50 px-2 py-1 text-xs font-bold text-amber-800">Missing</span></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : <p className="p-4 text-sm text-slate-500">All listed people and assignments have attendance recorded for this date.</p>}
       </section>
       <section className="card overflow-x-auto">
         {loading ? <p role="status" className="p-8 text-center text-sm text-slate-500">Loading attendance…</p> : filtered.length ? (
           <table className="w-full min-w-[980px] text-left text-sm">
-            <thead className="bg-slate-50 text-[11px] uppercase tracking-wide text-slate-500"><tr>{['Date', 'Person', 'Role', 'Department', 'Check-in / out', 'Visit details', 'Status', 'Hours'].map(header => <th key={header} className="px-4 py-3">{header}</th>)}</tr></thead>
+            <thead className="bg-slate-50 text-[11px] uppercase tracking-wide text-slate-500"><tr>{['Date', 'Person', 'Role', 'Event / project', 'Department', 'Check-in / out', 'Visit details', 'Status', 'Hours'].map(header => <th key={header} className="px-4 py-3">{header}</th>)}</tr></thead>
             <tbody className="divide-y divide-slate-100">{filtered.map(entry => {
               const timedRecord = 'checkIn' in entry.record ? entry.record : null;
               const visitRecord = 'attendanceMode' in entry.record && entry.record.attendanceMode === 'Field Visit' ? entry.record : null;
@@ -783,6 +909,7 @@ function AttendanceWorkspace() {
                   <td className="px-4 py-3 font-medium text-slate-700">{dateLabel(entry.attendanceDate, { month: 'short', day: 'numeric', year: 'numeric' })}</td>
                   <td className="px-4 py-3 font-bold text-slate-800">{entry.personName}</td>
                   <td className="px-4 py-3 text-slate-600">{entry.personType}</td>
+                  <td className="px-4 py-3 text-slate-600">{entry.targetLabel || '—'}</td>
                   <td className="px-4 py-3 text-slate-600">{departmentsLabel(entry.departmentId, departments)}</td>
                   <td className="px-4 py-3 text-slate-600">
                     {timedRecord?.checkIn ? timeLabel(timedRecord.checkIn) : '—'}

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Plus, Eye, Edit3, CheckCircle2, AlertCircle, RefreshCw, DollarSign, Calendar, Award, X, Download } from 'lucide-react';
 import { Avatar, DataTable, DetailDrawer, FilterBar, InfoGrid, Modal, PhoneField, SectionTitle, SelectField, StatusBadge, SubTabs, TextField, ACCENT, type Column } from '../../../components/people';
 import LeaveBalanceSummary from '../../../components/people/LeaveBalanceSummary';
-import { peopleApi, type EmployeeLeaveBalances, type StaffProfile, type Department, type StaffAttendanceRecord, type StaffLeaveApplication, type StaffPerformanceReview, type StaffPayrollRecord } from '../../../services/peopleApi';
+import { peopleApi, type EmployeeLeaveBalances, type EmployeeLeaveSummary, type StaffProfile, type Department, type StaffAttendanceRecord, type StaffLeaveApplication, type StaffPerformanceReview, type StaffPayrollRecord } from '../../../services/peopleApi';
 import { getIndianNationalHolidays } from '../../../data/nationalHolidays';
 import { isValidEmail } from '../../../lib/validation';
 import { openEmployeeDocumentInNewTab, printEmployeeReport } from '../../../lib/employeeReport';
@@ -96,6 +96,8 @@ function formatAttendanceTime(value?: string | null) {
 
 export default function EmployeesTab({ departments, addOpen = false, setAddOpen, onRefreshStats }: Props) {
   const [employees, setEmployees] = useState<StaffProfile[]>([]);
+  const [leaveSummary, setLeaveSummary] = useState<EmployeeLeaveSummary | null>(null);
+  const [leaveSummaryError, setLeaveSummaryError] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
@@ -150,9 +152,16 @@ export default function EmployeesTab({ departments, addOpen = false, setAddOpen,
   const fetchEmployees = async () => {
     setLoading(true);
     setError(null);
+    setLeaveSummaryError('');
     try {
       const res = await peopleApi.getEmployees();
       setEmployees(res.items);
+      try {
+        setLeaveSummary(await peopleApi.getStaffLeaveSummary());
+      } catch (summaryError) {
+        setLeaveSummary(null);
+        setLeaveSummaryError(summaryError instanceof Error ? summaryError.message : 'Unable to load leave summaries.');
+      }
     } catch (err: any) {
       setError(err?.message || 'Failed to fetch employees.');
     } finally {
@@ -565,6 +574,9 @@ export default function EmployeesTab({ departments, addOpen = false, setAddOpen,
       .filter(record => record.staffId === selectedStaff.id)
       .sort((left, right) => right.attendanceDate.localeCompare(left.attendanceDate))
     : [];
+  const leaveDaysByEmployee = new Map(
+    (leaveSummary?.items ?? []).map(item => [item.staffId, item.leaveDaysByType]),
+  );
 
   const columns: Column<StaffProfile>[] = [
     {
@@ -596,6 +608,21 @@ export default function EmployeesTab({ departments, addOpen = false, setAddOpen,
     {
       header: 'Hired Date',
       render: e => <span className="text-xs text-slate-500">{e.hiredOn || '—'}</span>,
+    },
+    {
+      header: `Approved leave days${leaveSummary ? ` (${leaveSummary.year})` : ''}`,
+      render: e => {
+        const leaveDays = leaveDaysByEmployee.get(e.id) ?? [];
+        return leaveSummaryError
+          ? <span className="text-xs text-rose-600">Unavailable</span>
+          : leaveDays.length
+            ? <div className="flex flex-wrap gap-1.5">{leaveDays.map(item => (
+              <span key={item.leaveType} className="rounded-full bg-teal-50 px-2 py-1 text-[11px] font-semibold text-teal-800">
+                {item.leaveType}: {item.days}
+              </span>
+            ))}</div>
+            : <span className="text-xs text-slate-400">None</span>;
+      },
     },
     {
       header: 'Salary',
@@ -689,6 +716,7 @@ export default function EmployeesTab({ departments, addOpen = false, setAddOpen,
           onRowClick={openDetail}
           emptyTitle="No employee records found"
         />
+        {leaveSummaryError && <p role="alert" className="border-t border-rose-100 px-4 py-3 text-xs text-rose-700">Leave totals could not be loaded: {leaveSummaryError}</p>}
       </div>
 
       {/* Add Employee Modal */}

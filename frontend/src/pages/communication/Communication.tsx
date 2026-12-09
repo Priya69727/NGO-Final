@@ -1,5 +1,6 @@
 
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react"
+import { useAuth } from "../../context/AuthContext"
 import { apiRequest } from "../../services/apiClient"
 
 type Tab = "messages" | "announcements" | "followups" | "community"
@@ -118,6 +119,7 @@ function recordLabel(record: RelatedRecord, type: RelatedType) {
 }
 
 export default function CommunicationPage() {
+  const { user } = useAuth()
   const [tab, setTab] = useState<Tab>("messages")
   const [composer, setComposer] = useState<Composer>(null)
   const [loading, setLoading] = useState(false)
@@ -151,6 +153,14 @@ export default function CommunicationPage() {
   const [reports, setReports] = useState<CommunityReport[]>([])
   const [postText, setPostText] = useState("")
   const [commentText, setCommentText] = useState<Record<string, string>>({})
+
+  const isPortalCommunityUser =
+    user?.role === "Volunteer" || user?.role === "Member"
+  const canModerateCommunity =
+    user?.role === "Admin" || user?.role === "Project Manager"
+  const visibleTabs = tabs.filter(
+    item => item.id !== "community" || isPortalCommunityUser || canModerateCommunity
+  )
 
   const loadLookups = useCallback(async () => {
     const [userData, donorData, beneficiaryData, projectData] =
@@ -204,35 +214,27 @@ export default function CommunicationPage() {
         setFollowups(followupData.items)
 
       } else {
-        const [postResult, peopleResult, noticeResult, reportResult] =
-          await Promise.allSettled([
+        if (canModerateCommunity) {
+          const reportData = await apiRequest<{ items: CommunityReport[] }>(
+            "/community/admin/reports"
+          )
+          setPosts([])
+          setPeople([])
+          setNotices([])
+          setReports(reportData.items)
+        } else if (isPortalCommunityUser) {
+          const [postData, peopleData, noticeData] = await Promise.all([
             apiRequest<{ items: CommunityPost[] }>("/community/posts"),
             apiRequest<{ items: CommunityPerson[] }>("/community/people"),
             apiRequest<{ items: CommunityNotice[] }>(
               "/community/notifications"
             ),
-            apiRequest<{ items: CommunityReport[] }>(
-              "/community/admin/reports"
-            ),
           ])
-
-        setPosts(
-          postResult.status === "fulfilled" ? postResult.value.items : []
-        )
-        setPeople(
-          peopleResult.status === "fulfilled" ? peopleResult.value.items : []
-        )
-        setNotices(
-          noticeResult.status === "fulfilled" ? noticeResult.value.items : []
-        )
-        setReports(
-          reportResult.status === "fulfilled" ? reportResult.value.items : []
-        )
-
-        if (
-          [postResult, peopleResult, noticeResult, reportResult]
-            .every(result => result.status === "rejected")
-        ) {
+          setPosts(postData.items)
+          setPeople(peopleData.items)
+          setNotices(noticeData.items)
+          setReports([])
+        } else {
           throw new Error(
             "Your account does not have access to volunteer community features."
           )
@@ -247,7 +249,7 @@ export default function CommunicationPage() {
     } finally {
       setLoading(false)
     }
-  }, [tab, folder, loadLookups])
+  }, [tab, folder, loadLookups, canModerateCommunity, isPortalCommunityUser])
 
   useEffect(() => {
     void load()
@@ -590,7 +592,7 @@ export default function CommunicationPage() {
           method: "POST",
           body: JSON.stringify({
             action,
-            note: "Reviewed by administrator",
+              note: `Reviewed by ${user?.role === "Project Manager" ? "project manager" : "administrator"}`,
           }),
         }
       )
@@ -659,13 +661,15 @@ export default function CommunicationPage() {
       </div>
 
       <div className="flex flex-wrap gap-2 border-b pb-2">
-        {tabs.map(item => (
+        {visibleTabs.map(item => (
           <button
             key={item.id}
             className={tab === item.id ? primary : secondary}
             onClick={() => changeTab(item.id)}
           >
-            {item.label}
+            {item.id === "community" && canModerateCommunity
+              ? "Community Moderation"
+              : item.label}
             {item.id === "messages" && unreadCount > 0
               ? ` (${unreadCount} unread)`
               : ""}
@@ -1200,6 +1204,8 @@ export default function CommunicationPage() {
       {/* VOLUNTEER COMMUNITY — existing functionality retained */}
       {tab === "community" && !loading && (
         <div className="grid gap-4 xl:grid-cols-3">
+          {isPortalCommunityUser && (
+            <>
           <section className="space-y-3 xl:col-span-2">
             <form onSubmit={createPost} className="card card-body">
               <h2 className="card-title">
@@ -1344,11 +1350,13 @@ export default function CommunicationPage() {
               )}
             </section>
           </aside>
+            </>
+          )}
 
-          {reports.length > 0 && (
+          {canModerateCommunity && (
             <section className="card card-body xl:col-span-3">
               <h2 className="card-title">
-                Community moderation queue
+                Volunteer community moderation
               </h2>
 
               {reports.map(report => (
@@ -1383,6 +1391,12 @@ export default function CommunicationPage() {
                   </div>
                 </div>
               ))}
+
+              {!reports.length && (
+                <p className="text-sm text-slate-500">
+                  No pending community reports.
+                </p>
+              )}
             </section>
           )}
         </div>

@@ -22,7 +22,12 @@ from app.api.donors import router as donors_router
 from app.api.birthday_wishes import router as birthday_wishes_router
 from app.api.dashboard import router as dashboard_router
 from app.api.events import router as events_router
-from app.api.people import ATTENDANCE_TIMEZONE, mark_staff_absences_for_day, router as people_router
+from app.api.people import (
+    ATTENDANCE_TIMEZONE,
+    mark_overdue_volunteer_absences,
+    mark_staff_absences_for_day,
+    router as people_router,
+)
 from app.api.people_workspace import router as people_workspace_router
 from app.api.community import router as community_router
 from app.api.portal import router as portal_router
@@ -42,11 +47,17 @@ async def _attendance_absence_scheduler() -> None:
         if day != processed_day:
             try:
                 with SessionLocal() as db:
-                    inserted = mark_staff_absences_for_day(db, day)
+                    staff_inserted = mark_staff_absences_for_day(db, day)
+                    volunteer_inserted = mark_overdue_volunteer_absences(db, day)
             except (SQLAlchemyError, HTTPException):
-                logger.exception("Could not finalize employee attendance for %s", day)
+                logger.exception("Could not finalize attendance for %s", day)
             else:
-                logger.info("Finalized employee attendance for %s; marked %d absent", day, inserted)
+                logger.info(
+                    "Finalized staff attendance for %s and overdue volunteer attendance through that date; marked %d employees and %d volunteer assignments absent",
+                    day,
+                    staff_inserted,
+                    volunteer_inserted,
+                )
                 processed_day = day
         await asyncio.sleep(60)
 

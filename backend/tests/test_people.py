@@ -2,6 +2,8 @@ import io
 import json
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 from uuid import uuid4
 
 import pytest
@@ -338,11 +340,14 @@ def _install_people_test_tables(db_session_factory):
             id TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
             volunteer_id TEXT NOT NULL,
             assignment_id TEXT,
-            attendance_date TEXT NOT NULL,
+            attendance_date DATE NOT NULL,
             status TEXT NOT NULL,
             hours NUMERIC NOT NULL DEFAULT 0,
+            assignment_kind TEXT NOT NULL DEFAULT 'Event',
+            target_label TEXT NOT NULL DEFAULT '',
             notes TEXT NOT NULL DEFAULT '',
-            created_at TEXT DEFAULT CURRENT_TIMESTAMP
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE (volunteer_id, assignment_id, attendance_date)
         )""",
         """CREATE TABLE IF NOT EXISTS audit_logs (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -969,19 +974,27 @@ def test_self_attendance_check_in_out_and_half_day_payroll(client, db_session_fa
     assert initial.json()["attendanceDate"] == "2026-01-07"
     assert initial.json()["record"] is None
 
-    office_without_gps = client.post(
-        "/api/people/my-attendance/check-in",
-        json={},
-    )
-    assert office_without_gps.status_code == 422
-
     check_in = client.post(
         "/api/people/my-attendance/check-in",
-        json={"latitude": 18.5204, "longitude": 73.8567},
+        json={},
     )
     assert check_in.status_code == 200, check_in.text
     assert check_in.json()["status"] == "Present"
     assert not check_in.json()["isLate"]
+    with db_session_factory() as db:
+        office_record = db.execute(
+            text(
+                """
+                SELECT check_in_latitude, check_in_longitude, check_in_location
+                FROM staff_attendance
+                WHERE id = :id
+                """
+            ),
+            {"id": check_in.json()["recordId"]},
+        ).one()
+    assert office_record.check_in_latitude is None
+    assert office_record.check_in_longitude is None
+    assert office_record.check_in_location == ""
 
     duplicate = client.post(
         "/api/people/my-attendance/check-in",
@@ -1020,15 +1033,9 @@ def test_self_attendance_check_in_out_and_half_day_payroll(client, db_session_fa
         )
         db.commit()
 
-    office_checkout_without_gps = client.post(
-        "/api/people/my-attendance/check-out",
-        json={},
-    )
-    assert office_checkout_without_gps.status_code == 422
-
     check_out = client.post(
         "/api/people/my-attendance/check-out",
-        json={"latitude": 18.5210, "longitude": 73.8570},
+        json={},
     )
     assert check_out.status_code == 200, check_out.text
     assert check_out.json()["hoursWorked"] == 4
@@ -1045,14 +1052,7 @@ def test_self_attendance_check_in_out_and_half_day_payroll(client, db_session_fa
             ),
             {"id": check_in.json()["recordId"]},
         ).one()
-    assert locations == (
-        18.5204,
-        73.8567,
-        "18.5204000, 73.8567000",
-        18.521,
-        73.857,
-        "18.5210000, 73.8570000",
-    )
+    assert locations == (None, None, "", None, None, "")
 
     with db_session_factory() as db:
         db.query(User).filter_by(email="admin@ngo.org").one().role = "HR"
@@ -1301,6 +1301,256 @@ def test_day_finalization_marks_only_unmarked_active_employees_absent(db_session
     }
 
 
+def test_volunteer_assignments_are_marked_absent_after_their_scheduled_day(db_session_factory):
+    _install_people_test_tables(db_session_factory)
+    day = date(2026, 1, 8)
+    active_id, completed_id, marked_id, mismatched_id, cancelled_id, future_id = [str(uuid4()) for _ in range(6)]
+    with db_session_factory() as db:
+        for assignment_id, status, starts_on, ends_on in (
+            (active_id, "Active", day.isoformat(), None),
+            (completed_id, "Completed", (day - timedelta(days=2)).isoformat(), day.isoformat()),
+            (marked_id, "Active", day.isoformat(), None),
+            (mismatched_id, "Completed", day.isoformat(), None),
+            (cancelled_id, "Cancelled", day.isoformat(), None),
+            (future_id, "Active", (day + timedelta(days=1)).isoformat(), None),
+        ):
+            db.execute(
+                text(
+                    """
+                    INSERT INTO volunteer_assignments
+                        (id, volunteer_id, role_title, starts_on, ends_on, status, assignment_kind, target_label)
+                    VALUES (:id, :volunteer_id, 'Volunteer', :starts_on, :ends_on, :status, 'Event', :target)
+                    """
+                ),
+                {
+                    "id": assignment_id,
+                    "volunteer_id": f"volunteer-{assignment_id}",
+                    "starts_on": starts_on,
+                    "ends_on": ends_on,
+                    "status": status,
+                    "target": f"Event {assignment_id}",
+                },
+            )
+        db.execute(
+            text(
+                """
+                INSERT INTO volunteer_attendance
+                    (id, volunteer_id, assignment_id, attendance_date, status)
+                VALUES (:id, :volunteer_id, :assignment_id, :day, 'Present')
+                """
+            ),
+            {
+                "id": str(uuid4()),
+                "volunteer_id": f"volunteer-{marked_id}",
+                "assignment_id": marked_id,
+                "day": day.isoformat(),
+            },
+        )
+        db.execute(
+            text(
+                """
+                INSERT INTO volunteer_attendance
+                    (id, volunteer_id, assignment_id, attendance_date, status)
+                VALUES (:id, :volunteer_id, :assignment_id, :day, 'Present')
+                """
+            ),
+            {
+                "id": str(uuid4()),
+                "volunteer_id": f"volunteer-{mismatched_id}",
+                "assignment_id": mismatched_id,
+                "day": (day - timedelta(days=1)).isoformat(),
+            },
+        )
+        db.commit()
+
+        assert people_api_module.mark_volunteer_absences_for_day(db, day) == 3
+        assert people_api_module.mark_volunteer_absences_for_day(db, day) == 0
+        absent = db.execute(
+            text(
+                """
+                SELECT assignment_id, status, attendance_date, hours
+                FROM volunteer_attendance
+                WHERE status = 'Absent'
+                """
+            )
+        ).all()
+
+    assert {row.assignment_id for row in absent} == {active_id, completed_id, mismatched_id}
+    assert all(
+        row.status == "Absent"
+        and date.fromisoformat(str(row.attendance_date)[:10]) == day
+        and row.hours == 0
+        for row in absent
+    )
+
+
+def test_overdue_volunteer_absence_scheduler_catches_up_and_ignores_wrong_date_records(db_session_factory):
+    _install_people_test_tables(db_session_factory)
+    scheduled_day = date(2026, 1, 8)
+    assignment_id = str(uuid4())
+    with db_session_factory() as db:
+        db.execute(
+            text(
+                """
+                INSERT INTO volunteer_assignments
+                    (id, volunteer_id, role_title, starts_on, status, assignment_kind, target_label)
+                VALUES (:id, :volunteer_id, 'Volunteer', :starts_on, 'Completed', 'Project', 'Reading centre')
+                """
+            ),
+            {
+                "id": assignment_id,
+                "volunteer_id": f"volunteer-{assignment_id}",
+                "starts_on": scheduled_day.isoformat(),
+            },
+        )
+        db.execute(
+            text(
+                """
+                INSERT INTO volunteer_attendance
+                    (id, volunteer_id, assignment_id, attendance_date, status)
+                VALUES (:id, :volunteer_id, :assignment_id, :attendance_date, 'Present')
+                """
+            ),
+            {
+                "id": str(uuid4()),
+                "volunteer_id": f"volunteer-{assignment_id}",
+                "assignment_id": assignment_id,
+                "attendance_date": (scheduled_day + timedelta(days=1)).isoformat(),
+            },
+        )
+        db.commit()
+
+        assert people_api_module.mark_overdue_volunteer_absences(db, scheduled_day + timedelta(days=2)) == 1
+        rows = db.execute(
+            text(
+                """
+                SELECT attendance_date, status
+                FROM volunteer_attendance
+                WHERE assignment_id = :assignment_id
+                ORDER BY attendance_date
+                """
+            ),
+            {"assignment_id": assignment_id},
+        ).all()
+
+    assert [(str(row.attendance_date)[:10], row.status) for row in rows] == [
+        ("2026-01-08", "Absent"),
+        ("2026-01-09", "Present"),
+    ]
+
+
+def test_project_managers_can_manage_volunteers_without_employee_or_hr_access(client, db_session_factory):
+    _install_people_test_tables(db_session_factory)
+    _login_admin(client, db_session_factory)
+    volunteer_id, assignment_id = str(uuid4()), str(uuid4())
+    attendance_date = date(2026, 1, 8)
+    with db_session_factory() as db:
+        admin = db.query(User).filter_by(email="admin@ngo.org").one()
+        admin.role = "Project Manager"
+        db.execute(
+            text(
+                """
+                INSERT INTO volunteer_profiles (id, full_name, status)
+                VALUES (:id, 'Volunteer One', 'Active')
+                """
+            ),
+            {"id": volunteer_id},
+        )
+        db.execute(
+            text(
+                """
+                INSERT INTO volunteer_assignments
+                    (id, volunteer_id, role_title, starts_on, status, assignment_kind, target_label)
+                VALUES (:id, :volunteer_id, 'Coordinator', :day, 'Active', 'Event', 'Community event')
+                """
+            ),
+            {"id": assignment_id, "volunteer_id": volunteer_id, "day": attendance_date.isoformat()},
+        )
+        db.commit()
+
+    assert client.get("/api/volunteers").status_code == 200
+    assert client.get("/api/people/volunteer/dashboard").status_code == 200
+    assert client.get("/api/staff").status_code == 403
+    assert client.get("/api/people/hr/employees/leave-summary").status_code == 403
+
+    payload = {
+        "volunteerId": volunteer_id,
+        "attendanceDate": attendance_date.isoformat(),
+        "status": "Present",
+        "hours": 4,
+    }
+    missing_assignment = client.post("/api/volunteer-attendance", json=payload)
+    assert missing_assignment.status_code == 422
+
+    assigned = client.post(
+        "/api/volunteer-attendance",
+        json={
+            **payload,
+            "assignmentId": assignment_id,
+            "assignmentKind": "Event",
+            "targetLabel": "Community event",
+        },
+    )
+    assert assigned.status_code == 201, assigned.text
+    assert assigned.json()["assignmentId"] == assignment_id
+
+
+def test_employee_leave_summary_counts_approved_workdays_by_type(client, db_session_factory):
+    _install_people_test_tables(db_session_factory)
+    _login_admin(client, db_session_factory)
+    year = date.today().year
+    working_days = []
+    day = date(year, 1, 1)
+    while len(working_days) < 3:
+        if people_api_module._attendance_day_status(day) is None:
+            working_days.append(day)
+        day += timedelta(days=1)
+    staff_id = str(uuid4())
+    with db_session_factory() as db:
+        admin = db.query(User).filter_by(email="admin@ngo.org").one()
+        admin.role = "HR"
+        db.execute(
+            text(
+                """
+                INSERT INTO staff_profiles (id, employee_code, job_title, status, full_name)
+                VALUES (:id, 'EMP-LEAVE-SUMMARY', 'Coordinator', 'Active', 'Leave Summary Employee')
+                """
+            ),
+            {"id": staff_id},
+        )
+        for leave_type, starts_on, ends_on, status in (
+            ("Sick", working_days[0].isoformat(), working_days[1].isoformat(), "Approved"),
+            ("Casual", working_days[2].isoformat(), working_days[2].isoformat(), "Approved"),
+            ("Unpaid", working_days[2].isoformat(), working_days[2].isoformat(), "Pending"),
+        ):
+            db.execute(
+                text(
+                    """
+                    INSERT INTO staff_leave_applications
+                        (id, staff_id, leave_type, starts_on, ends_on, reason, status)
+                    VALUES (:id, :staff_id, :leave_type, :starts_on, :ends_on, 'Test', :status)
+                    """
+                ),
+                {
+                    "id": str(uuid4()),
+                    "staff_id": staff_id,
+                    "leave_type": leave_type,
+                    "starts_on": starts_on,
+                    "ends_on": ends_on,
+                    "status": status,
+                },
+            )
+        db.commit()
+
+    response = client.get("/api/people/hr/employees/leave-summary")
+    assert response.status_code == 200, response.text
+    employee_summary = next(item for item in response.json()["items"] if item["staffId"] == staff_id)
+    assert employee_summary["leaveDaysByType"] == [
+        {"leaveType": "Casual", "days": 1},
+        {"leaveType": "Sick", "days": 2},
+    ]
+
+
 def test_member_cannot_claim_staff_profile_by_unverified_email(client, db_session_factory):
     _install_people_test_tables(db_session_factory)
     with db_session_factory() as db:
@@ -1386,6 +1636,30 @@ def test_hr_can_read_people_records_but_not_project_records(client, db_session_f
 
     assert people_response.status_code == 200, people_response.text
     assert projects_response.status_code == 403
+
+
+def test_hr_can_read_limited_project_options_only():
+    project_id = uuid4()
+    db = MagicMock()
+    db.execute.return_value.mappings.return_value.all.return_value = [
+        {"id": project_id, "name": "Community Outreach"}
+    ]
+
+    result = people_api_module.get_hr_project_options(
+        SimpleNamespace(role="HR"),
+        db,
+    )
+
+    assert result == {
+        "items": [{"id": str(project_id), "name": "Community Outreach"}]
+    }
+
+    with pytest.raises(HTTPException) as exc_info:
+        people_api_module.get_hr_project_options(
+            SimpleNamespace(role="Project Manager"),
+            db,
+        )
+    assert exc_info.value.status_code == 403
 
 
 def test_intern_task_access_is_limited_to_linked_profile(client, db_session_factory):
@@ -1747,6 +2021,15 @@ def test_monthly_attendance_summary_counts_workdays_and_approved_leave(
             ),
             {"id": str(uuid4()), "profile_id": profile_id},
         )
+        db.execute(
+            text(
+                f"""
+                INSERT INTO {leave_table} (id, {person_key}, leave_type, starts_on, ends_on, reason, status)
+                VALUES (:id, :profile_id, 'Sick', '2026-01-05', '2026-01-05', 'Pending leave', 'Pending')
+                """
+            ),
+            {"id": str(uuid4()), "profile_id": profile_id},
+        )
         db.commit()
 
     response = client.get("/api/people/my-attendance")
@@ -1759,6 +2042,7 @@ def test_monthly_attendance_summary_counts_workdays_and_approved_leave(
         "lateDays": 0,
         "halfDays": 1,
         "leaveDays": 1,
+        "leaveDaysByType": [{"leaveType": "Annual", "days": 1}],
         "absentDays": 1,
         "unmarkedDays": 2,
         "attendanceRate": 30.0,

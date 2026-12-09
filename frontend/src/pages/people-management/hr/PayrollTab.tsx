@@ -1,26 +1,20 @@
 import { useEffect, useState } from 'react';
 import { DollarSign, Plus, CheckCircle2, AlertCircle, RefreshCw, CreditCard, ArrowUpRight, ArrowDownRight, Wallet } from 'lucide-react';
 import { Avatar, DataTable, FilterBar, Modal, SelectField, StatusBadge, TextField, ACCENT, type Column } from '../../../components/people';
-import { peopleApi, type StaffProfile, type StaffPayrollRecord } from '../../../services/peopleApi';
-import { apiList } from '../../../services/apiClient';
+import { peopleApi, type HrProjectOption, type StaffProfile, type StaffPayrollRecord } from '../../../services/peopleApi';
 interface Props {
   employees: StaffProfile[];
   onRefreshStats?: () => void;
 }
 
 const PAYMENT_STATUSES: StaffPayrollRecord['paymentStatus'][] = ['Pending', 'Processing', 'Paid', 'On Hold'];
-interface PayrollProject {
-  id: string;
-  name: string;
-  projectCode?: string;
-  status?: string;
-}
 export default function PayrollTab({ employees, onRefreshStats }: Props) {
   const [payrollRecords, setPayrollRecords] = useState<StaffPayrollRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notification, setNotification] = useState<string | null>(null);
-  const [projects, setProjects] = useState<PayrollProject[]>([]);
+  const [projects, setProjects] = useState<HrProjectOption[]>([]);
+  const [projectError, setProjectError] = useState('');
   const [projectId, setProjectId] = useState('');
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('All');
@@ -40,6 +34,9 @@ export default function PayrollTab({ employees, onRefreshStats }: Props) {
   const [formError, setFormError] = useState('');
   const [saving, setSaving] = useState(false);
   const [deductionSummary, setDeductionSummary] = useState<Awaited<ReturnType<typeof peopleApi.getPayrollDeductionSummary>> | null>(null);
+  const [deductionSummaryKey, setDeductionSummaryKey] = useState('');
+  const [deductionSummaryLoading, setDeductionSummaryLoading] = useState(false);
+  const [deductionSummaryError, setDeductionSummaryError] = useState('');
 
   const fetchPayroll = async () => {
     setLoading(true);
@@ -56,11 +53,12 @@ export default function PayrollTab({ employees, onRefreshStats }: Props) {
 
   useEffect(() => {
     const loadProjects = async () => {
+      setProjectError('');
       try {
-        const result = await apiList<PayrollProject>('projects', { limit: 200 });
+        const result = await peopleApi.getHrProjectOptions();
         setProjects(result.items || []);
       } catch (err) {
-        console.error('Failed to load projects for payroll:', err);
+        setProjectError(err instanceof Error ? err.message : 'Failed to load payroll projects.');
       }
     };
 
@@ -68,18 +66,40 @@ export default function PayrollTab({ employees, onRefreshStats }: Props) {
   }, []);
 
   useEffect(() => {
-    if (!addOpen || !staffId || !/^\d{4}-\d{2}$/.test(period)) {
+    const payrollPeriod = period.trim();
+    if (!addOpen || !staffId || !/^\d{4}-(0[1-9]|1[0-2])$/.test(payrollPeriod)) {
       setDeductionSummary(null);
+      setDeductionSummaryKey('');
+      setDeductionSummaryLoading(false);
+      setDeductionSummaryError('');
       return;
     }
-    void peopleApi.getPayrollDeductionSummary(staffId, period)
+    let cancelled = false;
+    const requestKey = `${staffId}:${payrollPeriod}`;
+    setDeductionSummary(null);
+    setDeductionSummaryKey('');
+    setDeductionSummaryLoading(true);
+    setDeductionSummaryError('');
+    void peopleApi.getPayrollDeductionSummary(staffId, payrollPeriod)
       .then(summary => {
+        if (cancelled) return;
         setDeductionSummary(summary);
+        setDeductionSummaryKey(requestKey);
         setBasic(String(summary.monthlySalary));
         setAllowances('0');
         setDeductions(String(summary.totalSalaryDeduction));
       })
-      .catch(() => setDeductionSummary(null));
+      .catch(err => {
+        if (cancelled) return;
+        setDeductionSummary(null);
+        setDeductionSummaryError(err instanceof Error ? err.message : 'Failed to calculate payroll attendance deductions.');
+      })
+      .finally(() => {
+        if (!cancelled) setDeductionSummaryLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [addOpen, staffId, period]);
 
   const showNotice = (msg: string) => {
@@ -107,8 +127,21 @@ export default function PayrollTab({ employees, onRefreshStats }: Props) {
       setFormError('Please select an employee.');
       return;
     }
-    if (!period.trim()) {
-      setFormError('Payroll period is required.');
+    const payrollPeriod = period.trim();
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(payrollPeriod)) {
+      setFormError('Enter a valid payroll period in YYYY-MM format.');
+      return;
+    }
+    if (deductionSummaryLoading) {
+      setFormError('Wait for the payroll attendance calculation to finish.');
+      return;
+    }
+    if (deductionSummaryError) {
+      setFormError(deductionSummaryError);
+      return;
+    }
+    if (!deductionSummary || deductionSummaryKey !== `${staffId}:${payrollPeriod}`) {
+      setFormError('Payroll attendance deductions are not available. Please wait for the calculation or retry.');
       return;
     }
     if (Number(basic) < 0 || Number(allowances) < 0 || Number(deductions) < 0) {
@@ -125,7 +158,7 @@ export default function PayrollTab({ employees, onRefreshStats }: Props) {
       const created = await peopleApi.createStaffPayroll({
         staffId,
         projectId,
-        payrollPeriod: period.trim(),
+        payrollPeriod,
         basicSalary: Number(basic) || 0,
         allowances: Number(allowances) || 0,
         deductions: Number(deductions) || 0,
@@ -403,6 +436,19 @@ export default function PayrollTab({ employees, onRefreshStats }: Props) {
             <span>{formError}</span>
           </div>
         )}
+        {projectError && (
+          <p role="alert" className="mb-3 rounded border border-rose-200 bg-rose-50 p-2.5 text-xs text-rose-700">
+            {projectError}
+          </p>
+        )}
+        {deductionSummaryLoading && (
+          <p role="status" className="sm:col-span-2 text-xs text-slate-500">Calculating payroll attendance deductions...</p>
+        )}
+        {deductionSummaryError && (
+          <p role="alert" className="sm:col-span-2 rounded border border-rose-200 bg-rose-50 p-2.5 text-xs text-rose-700">
+            Payroll calculation failed: {deductionSummaryError}
+          </p>
+        )}
         <SelectField
           label="Select Employee *"
           value={staffId}
@@ -412,12 +458,9 @@ export default function PayrollTab({ employees, onRefreshStats }: Props) {
         />
         <SelectField
           label="Project *"
-          value={projects.find(p => p.id === projectId)?.name || ''}
-          onChange={name => {
-            const selected = projects.find(p => p.name === name);
-            setProjectId(selected?.id || '');
-          }}
-          options={projects.map(p => p.name)}
+          value={projectId}
+          onChange={setProjectId}
+          options={projects.map(project => ({ label: project.name, value: project.id }))}
           wide
         />   
         <TextField
