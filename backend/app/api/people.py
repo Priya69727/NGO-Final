@@ -35,7 +35,7 @@ HR_ROLES = {"HR"}
 class SelfAttendanceCheckIn(BaseModel):
     latitude: float | None = Field(default=None, ge=-90, le=90)
     longitude: float | None = Field(default=None, ge=-180, le=180)
-    mode: Literal["Office", "Field Visit", "Hybrid"] = "Office"
+    mode: Literal["Office", "Field Visit"] = "Office"
     client_organization: str = Field(default="", max_length=200, alias="clientOrganization")
     visit_purpose: str = Field(default="", max_length=500, alias="visitPurpose")
     visit_photo_url: str | None = Field(default=None, max_length=500, alias="visitPhotoUrl")
@@ -64,6 +64,17 @@ class SelfFieldVisitStart(BaseModel):
 class SelfFieldVisitEnd(BaseModel):
     latitude: float = Field(ge=-90, le=90)
     longitude: float = Field(ge=-180, le=180)
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+
+class SelfAttendanceLocationSwitch(BaseModel):
+    work_location: Literal["Office", "Field Work"] = Field(alias="workLocation")
+    latitude: float | None = Field(default=None, ge=-90, le=90)
+    longitude: float | None = Field(default=None, ge=-180, le=180)
+    client_organization: str = Field(default="", max_length=200, alias="clientOrganization")
+    visit_purpose: str = Field(default="", max_length=500, alias="visitPurpose")
+    visit_photo_url: str | None = Field(default=None, max_length=500, alias="visitPhotoUrl")
+    daily_report: str = Field(default="", max_length=4000, alias="dailyReport")
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
 
@@ -1114,7 +1125,118 @@ def _get_field_visits(db: DbSession, person_type: str, attendance_id: Any):
     ).mappings().all()
 
 
-def _validate_field_visit_evidence(payload: SelfAttendanceCheckIn | SelfFieldVisitStart) -> None:
+def _work_session_owner_column(person_type: str) -> str:
+    return "staff_attendance_id" if person_type == "Employee" else "intern_attendance_id"
+
+
+def _get_work_sessions(db: DbSession, person_type: str, attendance_id: Any):
+    sessions_t = _table(db, "attendance-work-sessions")
+    owner_column = _work_session_owner_column(person_type)
+    return db.execute(
+        select(sessions_t)
+        .where(sessions_t.c[owner_column] == attendance_id)
+        .order_by(sessions_t.c.started_at)
+    ).mappings().all()
+
+
+def _close_active_work_session(
+    db: DbSession,
+    person_type: str,
+    attendance_id: Any,
+    ended_at: datetime,
+    latitude: float | None = None,
+    longitude: float | None = None,
+) -> Any | None:
+    sessions_t = _table(db, "attendance-work-sessions")
+    owner_column = _work_session_owner_column(person_type)
+    active = db.execute(
+        select(sessions_t)
+        .where(sessions_t.c[owner_column] == attendance_id)
+        .where(sessions_t.c.ended_at.is_(None))
+        .order_by(sessions_t.c.started_at.desc())
+    ).mappings().first()
+    if not active:
+        return None
+    db.execute(
+        update(sessions_t)
+        .where(sessions_t.c.id == active["id"])
+        .where(sessions_t.c.ended_at.is_(None))
+        .values(
+            ended_at=ended_at,
+            end_latitude=latitude,
+            end_longitude=longitude,
+            end_location=(
+                f"{latitude:.7f}, {longitude:.7f}"
+                if latitude is not None and longitude is not None
+                else ""
+            ),
+            updated_at=ended_at,
+        )
+    )
+    return active["id"]
+
+
+def _close_active_field_visit(
+    db: DbSession,
+    person_type: str,
+    attendance_id: Any,
+    ended_at: datetime,
+    latitude: float | None,
+    longitude: float | None,
+) -> None:
+    visits_t = _table(db, "attendance-field-visits")
+    owner_column = _field_visit_owner_column(person_type)
+    active = db.execute(
+        select(visits_t.c.id)
+        .where(visits_t.c[owner_column] == attendance_id)
+        .where(visits_t.c.ended_at.is_(None))
+        .order_by(visits_t.c.started_at.desc())
+    ).scalar_one_or_none()
+    if not active:
+        return
+    db.execute(
+        update(visits_t)
+        .where(visits_t.c.id == active)
+        .where(visits_t.c.ended_at.is_(None))
+        .values(
+            ended_at=ended_at,
+            end_latitude=latitude,
+            end_longitude=longitude,
+            end_location=(
+                f"{latitude:.7f}, {longitude:.7f}"
+                if latitude is not None and longitude is not None
+                else ""
+            ),
+        )
+    )
+
+
+def _update_attendance_classification(
+    db: DbSession,
+    attendance_t: Table,
+    attendance_id: Any,
+    person_type: str,
+) -> str:
+    sessions = _get_work_sessions(db, person_type, attendance_id)
+    locations = {
+        str(session["work_location"])
+        for session in sessions
+        if session.get("work_location")
+    }
+    mode = "Hybrid" if locations == {"Office", "Field Work"} else (
+        "Field Visit" if "Field Work" in locations else "Office"
+    )
+    db.execute(
+        update(attendance_t)
+        .where(attendance_t.c.id == attendance_id)
+        .values(attendance_mode=mode)
+    )
+    return mode
+
+
+def _validate_field_visit_evidence(
+    payload: SelfAttendanceCheckIn | SelfFieldVisitStart | SelfAttendanceLocationSwitch,
+) -> None:
     if payload.latitude is None or payload.longitude is None:
         raise HTTPException(status_code=422, detail="Capture your current GPS location for a field visit.")
     if not payload.client_organization.strip():
@@ -1140,10 +1262,14 @@ def get_my_attendance(user: CurrentUser, db: DbSession):
     )
     holiday_reason = _attendance_day_status(today)
     record_data = _serialize(record) if record else None
-    if record_data and record_data.get("attendanceMode") == "Hybrid":
+    if record_data:
         record_data["fieldVisits"] = [
             _serialize(visit)
             for visit in _get_field_visits(db, person_type, record["id"])
+        ]
+        record_data["workSessions"] = [
+            _serialize(session)
+            for session in _get_work_sessions(db, person_type, record["id"])
         ]
     return {
         "personType": person_type,
@@ -1249,6 +1375,55 @@ def check_in_my_attendance(
     if person_type == "Intern":
         values["note"] = payload.daily_report.strip()
     db.execute(insert(attendance_t).values(**values))
+    sessions_t = _table(db, "attendance-work-sessions")
+    session_owner_column = _work_session_owner_column(person_type)
+    work_location = "Field Work" if payload.mode == "Field Visit" else "Office"
+    field_visit_id = None
+    if work_location == "Field Work":
+        visits_t = _table(db, "attendance-field-visits")
+        owner_column = _field_visit_owner_column(person_type)
+        field_visit_id = uuid.uuid4()
+        db.execute(
+            insert(visits_t).values(
+                id=_convert_value(visits_t.c.id, str(field_visit_id)),
+                **{
+                    owner_column: _convert_value(visits_t.c[owner_column], str(record_id)),
+                    "started_at": now,
+                    "start_latitude": payload.latitude,
+                    "start_longitude": payload.longitude,
+                    "start_location": f"{payload.latitude:.7f}, {payload.longitude:.7f}",
+                    "client_organization": payload.client_organization.strip(),
+                    "visit_purpose": payload.visit_purpose.strip(),
+                    "visit_photo_url": payload.visit_photo_url,
+                    "daily_report": payload.daily_report.strip(),
+                    "created_at": now,
+                },
+            )
+        )
+    db.execute(
+        insert(sessions_t).values(
+            id=_convert_value(sessions_t.c.id, str(uuid.uuid4())),
+            **{
+                session_owner_column: _convert_value(sessions_t.c[session_owner_column], str(record_id)),
+                "work_location": work_location,
+                "started_at": now,
+                "start_latitude": payload.latitude if work_location == "Field Work" else None,
+                "start_longitude": payload.longitude if work_location == "Field Work" else None,
+                "start_location": (
+                    f"{payload.latitude:.7f}, {payload.longitude:.7f}"
+                    if work_location == "Field Work"
+                    else ""
+                ),
+                "field_visit_id": (
+                    _convert_value(sessions_t.c.field_visit_id, str(field_visit_id))
+                    if field_visit_id is not None
+                    else None
+                ),
+                "created_at": now,
+                "updated_at": now,
+            },
+        )
+    )
     _record_audit(
         db,
         user,
@@ -1266,76 +1441,163 @@ def check_in_my_attendance(
     }
 
 
-@router.post("/people/my-attendance/field-visits/start", tags=["people management"])
-def start_my_attendance_field_visit(
-    payload: SelfFieldVisitStart,
+@router.post("/people/my-attendance/switch-location", tags=["people management"])
+def switch_my_attendance_location(
+    payload: SelfAttendanceLocationSwitch,
     user: CurrentUser,
     db: DbSession,
 ):
     person_type, _, profile, attendance_resource, profile_key = _resolve_attendance_profile(user, db)
     now = datetime.now(timezone.utc)
     today = now.astimezone(ATTENDANCE_TIMEZONE).date()
+    attendance_t = _table(db, attendance_resource)
     attendance = _get_my_attendance_record(
         db, attendance_resource, profile_key, profile["id"], today
     )
     if not attendance or not attendance.get("check_in"):
-        raise HTTPException(status_code=409, detail="Check in before starting a field visit.")
-    if attendance.get("attendance_mode") != "Hybrid":
-        raise HTTPException(status_code=409, detail="Field visit segments are available for Hybrid attendance.")
+        raise HTTPException(status_code=409, detail="Check in before switching work location.")
     if attendance.get("check_out"):
-        raise HTTPException(status_code=409, detail="Attendance has already been checked out for today.")
+        raise HTTPException(status_code=409, detail="The working day has already ended.")
 
-    check_in = attendance["check_in"]
-    if isinstance(check_in, str):
-        check_in = datetime.fromisoformat(check_in.replace("Z", "+00:00"))
-    if check_in.tzinfo is None:
-        check_in = check_in.replace(tzinfo=timezone.utc)
-    if now < check_in:
-        raise HTTPException(status_code=409, detail="Field visit cannot start before check-in.")
+    sessions_t = _table(db, "attendance-work-sessions")
+    owner_column = _work_session_owner_column(person_type)
+    active = db.execute(
+        select(sessions_t)
+        .where(sessions_t.c[owner_column] == attendance["id"])
+        .where(sessions_t.c.ended_at.is_(None))
+        .order_by(sessions_t.c.started_at.desc())
+    ).mappings().first()
+    active_location = str(active["work_location"]) if active else None
+    previous_session_hours = 0.0
+    if active:
+        active_started_at = active["started_at"]
+        if isinstance(active_started_at, str):
+            active_started_at = datetime.fromisoformat(active_started_at.replace("Z", "+00:00"))
+        if active_started_at.tzinfo is None:
+            active_started_at = active_started_at.replace(tzinfo=timezone.utc)
+        previous_session_hours = max(0.0, (now - active_started_at).total_seconds() / 3600)
+    if active_location == payload.work_location:
+        raise HTTPException(status_code=409, detail=f"Already working from {payload.work_location}.")
 
-    _validate_field_visit_evidence(payload)
-    visits_t = _table(db, "attendance-field-visits")
-    owner_column = _field_visit_owner_column(person_type)
-    open_visit = db.scalar(
-        select(visits_t.c.id)
-        .where(visits_t.c[owner_column] == attendance["id"])
-        .where(visits_t.c.ended_at.is_(None))
-    )
-    if open_visit:
-        raise HTTPException(status_code=409, detail="End the current field visit before starting another.")
+    if payload.work_location == "Field Work":
+        _validate_field_visit_evidence(payload)
 
-    visit_id = uuid.uuid4()
-    values = {
-        "id": _convert_value(visits_t.c.id, str(visit_id)),
-        owner_column: attendance["id"],
-        "started_at": now,
-        "start_latitude": payload.latitude,
-        "start_longitude": payload.longitude,
-        "start_location": f"{payload.latitude:.7f}, {payload.longitude:.7f}",
-        "client_organization": payload.client_organization.strip(),
-        "visit_purpose": payload.visit_purpose.strip(),
-        "visit_photo_url": payload.visit_photo_url,
-        "daily_report": payload.daily_report.strip(),
-        "created_at": now,
-    }
-    try:
-        db.execute(insert(visits_t).values(**values))
-        _record_audit(
+    if active:
+        _close_active_work_session(
             db,
-            user,
-            "CREATE",
-            "attendance_field_visits",
-            str(visit_id),
-            {"attendanceId": str(attendance["id"]), "personType": person_type},
+            person_type,
+            attendance["id"],
+            now,
+            payload.latitude,
+            payload.longitude,
         )
-        db.commit()
-    except IntegrityError as error:
-        db.rollback()
-        raise HTTPException(
-            status_code=409,
-            detail="A field visit is already in progress. End it before starting another.",
-        ) from error
-    return {"visitId": str(visit_id), "startedAt": now.isoformat()}
+    if active_location == "Field Work":
+        _close_active_field_visit(
+            db,
+            person_type,
+            attendance["id"],
+            now,
+            payload.latitude,
+            payload.longitude,
+        )
+
+    field_visit_id = None
+    if payload.work_location == "Field Work":
+        visits_t = _table(db, "attendance-field-visits")
+        visit_owner_column = _field_visit_owner_column(person_type)
+        field_visit_id = uuid.uuid4()
+        db.execute(
+            insert(visits_t).values(
+                id=_convert_value(visits_t.c.id, str(field_visit_id)),
+                **{
+                    visit_owner_column: _convert_value(visits_t.c[visit_owner_column], str(attendance["id"])),
+                    "started_at": now,
+                    "start_latitude": payload.latitude,
+                    "start_longitude": payload.longitude,
+                    "start_location": f"{payload.latitude:.7f}, {payload.longitude:.7f}",
+                    "client_organization": payload.client_organization.strip(),
+                    "visit_purpose": payload.visit_purpose.strip(),
+                    "visit_photo_url": payload.visit_photo_url,
+                    "daily_report": payload.daily_report.strip(),
+                    "created_at": now,
+                },
+            )
+        )
+
+    session_id = uuid.uuid4()
+    db.execute(
+        insert(sessions_t).values(
+            id=_convert_value(sessions_t.c.id, str(session_id)),
+            **{
+                owner_column: _convert_value(sessions_t.c[owner_column], str(attendance["id"])),
+                "work_location": payload.work_location,
+                "started_at": now,
+                "start_latitude": payload.latitude if payload.work_location == "Field Work" else None,
+                "start_longitude": payload.longitude if payload.work_location == "Field Work" else None,
+                "start_location": (
+                    f"{payload.latitude:.7f}, {payload.longitude:.7f}"
+                    if payload.work_location == "Field Work"
+                    else ""
+                ),
+                "field_visit_id": (
+                    _convert_value(sessions_t.c.field_visit_id, str(field_visit_id))
+                    if field_visit_id is not None
+                    else None
+                ),
+                "created_at": now,
+                "updated_at": now,
+            },
+        )
+    )
+    attendance_mode = _update_attendance_classification(
+        db, attendance_t, attendance["id"], person_type
+    )
+    _record_audit(
+        db,
+        user,
+        "UPDATE",
+        "attendance_work_sessions",
+        str(session_id),
+        {
+            "attendanceId": str(attendance["id"]),
+            "workLocation": payload.work_location,
+            "previousLocation": active_location,
+            "attendanceMode": attendance_mode,
+        },
+    )
+    db.commit()
+    return {
+        "sessionId": str(session_id),
+        "switchedAt": now.isoformat(),
+        "workLocation": payload.work_location,
+        "attendanceMode": attendance_mode,
+        "previousSessionHours": round(previous_session_hours, 2),
+    }
+
+
+@router.post("/people/my-attendance/field-visits/start", tags=["people management"])
+def start_my_attendance_field_visit(
+    payload: SelfFieldVisitStart,
+    user: CurrentUser,
+    db: DbSession,
+):
+    switched = switch_my_attendance_location(
+        SelfAttendanceLocationSwitch(
+            workLocation="Field Work",
+            latitude=payload.latitude,
+            longitude=payload.longitude,
+            clientOrganization=payload.client_organization,
+            visitPurpose=payload.visit_purpose,
+            visitPhotoUrl=payload.visit_photo_url,
+            dailyReport=payload.daily_report,
+        ),
+        user,
+        db,
+    )
+    return {
+        "visitId": switched["sessionId"],
+        "startedAt": switched["switchedAt"],
+    }
 
 
 @router.post("/people/my-attendance/field-visits/end", tags=["people management"])
@@ -1344,62 +1606,19 @@ def end_my_attendance_field_visit(
     user: CurrentUser,
     db: DbSession,
 ):
-    person_type, _, profile, attendance_resource, profile_key = _resolve_attendance_profile(user, db)
-    now = datetime.now(timezone.utc)
-    today = now.astimezone(ATTENDANCE_TIMEZONE).date()
-    attendance = _get_my_attendance_record(
-        db, attendance_resource, profile_key, profile["id"], today
-    )
-    if not attendance or not attendance.get("check_in"):
-        raise HTTPException(status_code=409, detail="Check in before ending a field visit.")
-    if attendance.get("attendance_mode") != "Hybrid":
-        raise HTTPException(status_code=409, detail="Field visit segments are available for Hybrid attendance.")
-    if attendance.get("check_out"):
-        raise HTTPException(status_code=409, detail="Attendance has already been checked out for today.")
-
-    visits_t = _table(db, "attendance-field-visits")
-    owner_column = _field_visit_owner_column(person_type)
-    active_visit = db.execute(
-        select(visits_t)
-        .where(visits_t.c[owner_column] == attendance["id"])
-        .where(visits_t.c.ended_at.is_(None))
-        .order_by(visits_t.c.started_at.desc())
-    ).mappings().first()
-    if not active_visit:
-        raise HTTPException(status_code=409, detail="There is no field visit in progress.")
-
-    started_at = active_visit["started_at"]
-    if isinstance(started_at, str):
-        started_at = datetime.fromisoformat(started_at.replace("Z", "+00:00"))
-    if started_at.tzinfo is None:
-        started_at = started_at.replace(tzinfo=timezone.utc)
-    if now <= started_at:
-        raise HTTPException(status_code=422, detail="A field visit must last longer than zero seconds.")
-
-    db.execute(
-        update(visits_t)
-        .where(visits_t.c.id == active_visit["id"])
-        .where(visits_t.c.ended_at.is_(None))
-        .values(
-            ended_at=now,
-            end_latitude=payload.latitude,
-            end_longitude=payload.longitude,
-            end_location=f"{payload.latitude:.7f}, {payload.longitude:.7f}",
-        )
-    )
-    _record_audit(
-        db,
+    switched = switch_my_attendance_location(
+        SelfAttendanceLocationSwitch(
+            workLocation="Office",
+            latitude=payload.latitude,
+            longitude=payload.longitude,
+        ),
         user,
-        "UPDATE",
-        "attendance_field_visits",
-        str(active_visit["id"]),
-        {"endedAt": now.isoformat()},
+        db,
     )
-    db.commit()
     return {
-        "visitId": str(active_visit["id"]),
-        "endedAt": now.isoformat(),
-        "hoursWorked": round((now - started_at).total_seconds() / 3600, 2),
+        "visitId": switched["sessionId"],
+        "endedAt": switched["switchedAt"],
+        "hoursWorked": switched["previousSessionHours"],
     }
 
 
@@ -1419,73 +1638,81 @@ def check_out_my_attendance(
     if record.get("check_out"):
         raise HTTPException(status_code=409, detail="Attendance has already been checked out for today.")
 
-    attendance_mode = record.get("attendance_mode") or "Office"
-    field_visit = attendance_mode == "Field Visit"
     has_location = payload.latitude is not None and payload.longitude is not None
     if (payload.latitude is None) != (payload.longitude is None):
         raise HTTPException(status_code=422, detail="Provide both latitude and longitude for check-out.")
-    if field_visit and not has_location:
-        raise HTTPException(status_code=422, detail="Capture your current GPS location for a field visit.")
 
     check_in = record["check_in"]
     if isinstance(check_in, str):
         check_in = datetime.fromisoformat(check_in.replace("Z", "+00:00"))
     if check_in.tzinfo is None:
         check_in = check_in.replace(tzinfo=timezone.utc)
-    hours_worked = max(0, (now - check_in).total_seconds() / 3600)
-    office_hours = payload.office_hours
-    field_hours = payload.field_hours
-    if attendance_mode == "Hybrid":
-        visits_t = _table(db, "attendance-field-visits")
-        owner_column = _field_visit_owner_column(person_type)
-        visits = db.execute(
-            select(visits_t.c.started_at, visits_t.c.ended_at)
-            .where(visits_t.c[owner_column] == record["id"])
-            .order_by(visits_t.c.started_at)
-        ).mappings().all()
-        if any(visit["ended_at"] is None for visit in visits):
-            raise HTTPException(
-                status_code=409,
-                detail="End the field visit in progress before checking out.",
+
+    sessions_t = _table(db, "attendance-work-sessions")
+    owner_column = _work_session_owner_column(person_type)
+    active_session = db.execute(
+        select(sessions_t)
+        .where(sessions_t.c[owner_column] == record["id"])
+        .where(sessions_t.c.ended_at.is_(None))
+        .order_by(sessions_t.c.started_at.desc())
+    ).mappings().first()
+    if active_session and str(active_session["work_location"]) == "Field Work" and not has_location:
+        raise HTTPException(status_code=422, detail="Capture your current GPS location for a field visit.")
+
+    if active_session:
+        _close_active_work_session(
+            db,
+            person_type,
+            record["id"],
+            now,
+            payload.latitude,
+            payload.longitude,
+        )
+        if str(active_session["work_location"]) == "Field Work":
+            _close_active_field_visit(
+                db,
+                person_type,
+                record["id"],
+                now,
+                payload.latitude,
+                payload.longitude,
             )
-        if visits:
-            field_seconds = 0.0
-            for visit in visits:
-                started_at = visit["started_at"]
-                ended_at = visit["ended_at"]
-                if isinstance(started_at, str):
-                    started_at = datetime.fromisoformat(started_at.replace("Z", "+00:00"))
-                if isinstance(ended_at, str):
-                    ended_at = datetime.fromisoformat(ended_at.replace("Z", "+00:00"))
-                if started_at.tzinfo is None:
-                    started_at = started_at.replace(tzinfo=timezone.utc)
-                if ended_at.tzinfo is None:
-                    ended_at = ended_at.replace(tzinfo=timezone.utc)
-                field_seconds += max(0, (ended_at - started_at).total_seconds())
-            calculated_field_hours = field_seconds / 3600
-            if calculated_field_hours > hours_worked + 0.25:
-                raise HTTPException(
-                    status_code=409,
-                    detail="Recorded field visits exceed the total time between check-in and checkout.",
-                )
-            field_hours = round(min(calculated_field_hours, hours_worked), 2)
-            office_hours = round(max(0, hours_worked - field_hours), 2)
-        elif payload.office_hours is not None and payload.field_hours is not None:
-            if abs(payload.office_hours + payload.field_hours - hours_worked) > 0.25:
-                raise HTTPException(
-                    status_code=422,
-                    detail="Office and field hours must add up to the total checked-in hours (within 15 minutes).",
-                )
-            office_hours = payload.office_hours
-            field_hours = payload.field_hours
-        elif payload.office_hours is not None or payload.field_hours is not None:
-            raise HTTPException(
-                status_code=422,
-                detail="Provide both office and field hours when entering a manual hybrid split.",
-            )
+
+    attendance_mode = _update_attendance_classification(
+        db, attendance_t, record["id"], person_type
+    )
+    sessions = _get_work_sessions(db, person_type, record["id"])
+    office_seconds = 0.0
+    field_seconds = 0.0
+    for session_index, session in enumerate(sessions):
+        started_at = session["started_at"]
+        ended_at = session["ended_at"]
+        if isinstance(started_at, str):
+            started_at = datetime.fromisoformat(started_at.replace("Z", "+00:00"))
+        if isinstance(ended_at, str):
+            ended_at = datetime.fromisoformat(ended_at.replace("Z", "+00:00"))
+        if ended_at is None:
+            raise HTTPException(status_code=409, detail="An active work session could not be closed safely.")
+        if started_at.tzinfo is None:
+            started_at = started_at.replace(tzinfo=timezone.utc)
+        if ended_at.tzinfo is None:
+            ended_at = ended_at.replace(tzinfo=timezone.utc)
+        if session_index == 0 and str(session["work_location"]) == "Office" and started_at > check_in:
+            started_at = check_in
+        duration = max(0, (ended_at - started_at).total_seconds())
+        if str(session["work_location"]) == "Field Work":
+            field_seconds += duration
         else:
-            office_hours = round(hours_worked, 2)
-            field_hours = 0
+            office_seconds += duration
+
+    if sessions:
+        office_hours = round(office_seconds / 3600, 2)
+        field_hours = round(field_seconds / 3600, 2)
+        hours_worked = round((office_seconds + field_seconds) / 3600, 2)
+    else:
+        hours_worked = max(0, (now - check_in).total_seconds() / 3600)
+        office_hours = round(hours_worked, 2)
+        field_hours = 0.0
     is_late = bool(record.get("is_late"))
     if hours_worked < 3:
         attendance_status = "Absent"

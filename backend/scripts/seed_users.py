@@ -20,6 +20,9 @@ ACCOUNTS = [
     ("HR", "Harper HR", "hr@hopefoundation.org", "HR@Hope2026"),
     ("Staff", "Sam Staff", "staff@hopefoundation.org", "Staff@Hope2026"),
     ("Employee", "Evan Employee", "employee@hopefoundation.org", "Employee@Hope2026"),
+    ("Employee", "Priya", "priya@hopefoundation.org", "Priya@Hope2026"),
+    ("Employee", "Navita", "navita@hopefoundation.org", "Navita@Hope2026"),
+    ("Employee", "Akshata", "akshata@hopefoundation.org", "Akshata@Hope2026"),
     ("Intern", "Ira Intern", "intern@hopefoundation.org", "Intern@Hope2026"),
     ("Volunteer", "Vik Volunteer", "volunteer@hopefoundation.org", "Volunteer@Hope2026"),
     ("Board", "Bela Board Member", "board@hopefoundation.org", "Board@Hope2026"),
@@ -134,7 +137,9 @@ def main() -> None:
             seeded_users[email] = user
 
         db.flush()
-        ensure_demo_employee_profile(db, seeded_users["employee@hopefoundation.org"])
+        for role, _name, email, _password in ACCOUNTS:
+            if role == "Employee":
+                ensure_demo_employee_profile(db, seeded_users[email])
         ensure_demo_intern_profile(db, seeded_users["intern@hopefoundation.org"])
         db.commit()
     print(f"Demo accounts ready ({len(ACCOUNTS)} roles).")

@@ -167,6 +167,22 @@ export interface AttendanceFieldVisit {
   dailyReport: string;
 }
 
+export interface AttendanceWorkSession {
+  id: string;
+  staffAttendanceId?: string | null;
+  internAttendanceId?: string | null;
+  workLocation: 'Office' | 'Field Work';
+  startedAt: string;
+  endedAt?: string | null;
+  startLatitude?: number | null;
+  startLongitude?: number | null;
+  startLocation?: string;
+  endLatitude?: number | null;
+  endLongitude?: number | null;
+  endLocation?: string;
+  fieldVisitId?: string | null;
+}
+
 export interface StaffAttendanceRecord {
   id: string;
   staffId: string;
@@ -190,6 +206,7 @@ export interface StaffAttendanceRecord {
   visitPhotoUrl?: string | null;
   dailyReport?: string;
   fieldVisits?: AttendanceFieldVisit[];
+  workSessions?: AttendanceWorkSession[];
   notes?: string;
   createdAt?: string;
 }
@@ -215,6 +232,7 @@ export interface MyAttendanceRecord {
   visitPhotoUrl?: string | null;
   dailyReport?: string;
   fieldVisits?: AttendanceFieldVisit[];
+  workSessions?: AttendanceWorkSession[];
 }
 
 export interface MyAttendanceSnapshot {
@@ -704,13 +722,25 @@ export const peopleApi = {
   checkInMyAttendance: (data: {
     latitude?: number;
     longitude?: number;
-    mode: 'Office' | 'Field Visit' | 'Hybrid';
+    mode: 'Office' | 'Field Visit';
     clientOrganization?: string;
     visitPurpose?: string;
     visitPhotoUrl?: string;
     dailyReport?: string;
   }) => apiRequest<{ recordId: string; checkIn: string; status: StaffAttendanceRecord['status']; isLate: boolean }>(
     '/people/my-attendance/check-in',
+    { method: 'POST', body: JSON.stringify(data) },
+  ),
+  switchMyAttendanceLocation: (data: {
+    workLocation: 'Office' | 'Field Work';
+    latitude?: number;
+    longitude?: number;
+    clientOrganization?: string;
+    visitPurpose?: string;
+    visitPhotoUrl?: string;
+    dailyReport?: string;
+  }) => apiRequest<{ sessionId: string; switchedAt: string; workLocation: 'Office' | 'Field Work'; attendanceMode: 'Office' | 'Field Visit' | 'Hybrid' }>(
+    '/people/my-attendance/switch-location',
     { method: 'POST', body: JSON.stringify(data) },
   ),
   startMyAttendanceFieldVisit: (data: {

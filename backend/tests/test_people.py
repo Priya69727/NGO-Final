@@ -281,6 +281,23 @@ def _install_people_test_tables(db_session_factory):
             daily_report TEXT NOT NULL,
             created_at TEXT DEFAULT CURRENT_TIMESTAMP
         )""",
+        """CREATE TABLE IF NOT EXISTS attendance_work_sessions (
+            id TEXT PRIMARY KEY,
+            staff_attendance_id TEXT,
+            intern_attendance_id TEXT,
+            work_location TEXT NOT NULL,
+            started_at DATETIME NOT NULL,
+            ended_at DATETIME,
+            start_latitude NUMERIC,
+            start_longitude NUMERIC,
+            start_location TEXT NOT NULL DEFAULT '',
+            end_latitude NUMERIC,
+            end_longitude NUMERIC,
+            end_location TEXT NOT NULL DEFAULT '',
+            field_visit_id TEXT,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+        )""",
         """CREATE TABLE IF NOT EXISTS intern_application_history (
             id TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
             application_id TEXT NOT NULL,
@@ -1105,7 +1122,7 @@ def test_hybrid_attendance_supports_office_first_and_multiple_field_visits(clien
     try:
         check_in = client.post(
             "/api/people/my-attendance/check-in",
-            json={"mode": "Hybrid"},
+            json={"mode": "Office"},
         )
         assert check_in.status_code == 200, check_in.text
 
@@ -1136,7 +1153,7 @@ def test_hybrid_attendance_supports_office_first_and_multiple_field_visits(clien
         )
         assert duplicate_start.status_code == 409
         checkout_while_in_field = client.post("/api/people/my-attendance/check-out", json={})
-        assert checkout_while_in_field.status_code == 409
+        assert checkout_while_in_field.status_code == 422
 
         FrozenDateTime.current += timedelta(hours=1)
         first_end = client.post(

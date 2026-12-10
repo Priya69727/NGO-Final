@@ -45,6 +45,7 @@ RESOURCES = {
     "staff": "staff_profiles",
     "staff-attendance": "staff_attendance",
     "attendance-field-visits": "attendance_field_visits",
+    "attendance-work-sessions": "attendance_work_sessions",
     "staff-leave-applications": "staff_leave_applications",
     "intern-leave-applications": "intern_leave_applications",
     "staff-performance-reviews": "staff_performance_reviews",
